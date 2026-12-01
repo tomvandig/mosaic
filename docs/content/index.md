@@ -49,7 +49,11 @@ Nothing is flattened into a common format on the way. The IFC elements keep thei
 the plan stays an SVG. Because they all share one tree of nodes, data from one source can point at,
 hold or sit beside data from another.
 
-<MosaicViewer example="s1" height="480" caption="S1: an IFC floor, an SVG heating plan and two glTF models, in one scene." />
+Click any part to see what it carries and which file it came from. A wall shows its IFC class,
+property sets and quantities; the heating plan shows its SVG; the helmet shows its glTF mesh. Press
+↑ to select what holds the part.
+
+<MosaicViewer example="s1" height="520" inspect caption="S1: an IFC floor, an SVG heating plan and two glTF models, in one scene. Click a part to inspect it." />
 
 ## Infrastructure at geospatial scale
 

@@ -4546,6 +4546,30 @@ var ArchiveSource = class {
     }
     return reached;
   }
+  /**
+   * The archives that write a node, by file name, in the order they are layered: the one
+   * it was first written in, then any that write over it -- as an archive that gives an
+   * imported part a place of its own does. Which file a part came from is what an example
+   * bringing several together is about, and the merged file no longer knows.
+   */
+  archivesWriting(nodeId) {
+    const names = /* @__PURE__ */ new Set();
+    for (const graph of this.graphs()) {
+      const visited = /* @__PURE__ */ new Set();
+      const visit = (url) => {
+        if (visited.has(url)) return;
+        visited.add(url);
+        const archive = graph.get(url);
+        if (!archive) return;
+        for (const imported of archive.imports) visit(imported);
+        if (archive.alone.index.sections.some((section) => section.nodes.some((node) => node.id === nodeId))) {
+          names.add(archive.name);
+        }
+      };
+      for (const url of graph.keys()) visit(url);
+    }
+    return [...names];
+  }
   /** The versions named, in the order they were named, skipping any that are not here. */
   resolve(refs) {
     const found = [];
@@ -5181,6 +5205,7 @@ function say(message2, isError = false) {
 }
 var source = null;
 var editor = null;
+var inspecting = false;
 var canUpload = () => typeof source?.add === "function";
 var compose = () => true;
 function shownVersions() {
@@ -5304,7 +5329,7 @@ async function loadScene() {
     state.glb = null;
     $("export-glb").disabled = true;
     $("tree").innerHTML = '<p class="empty">Tick a tessera to show it.</p>';
-    $("components").innerHTML = '<p class="empty">Select a node.</p>';
+    void drawComponents(null);
     $("warnings").hidden = true;
     try {
       (await viewer()).clear();
@@ -5334,7 +5359,7 @@ async function loadScene() {
     drawTesserae();
     drawTree();
     drawWarnings();
-    $("components").innerHTML = '<p class="empty">Select a node.</p>';
+    void drawComponents(null);
     const drawing = await viewer();
     const summary = await drawing.show(bytes);
     say(state.scene.roots.length + " roots, " + Object.keys(state.scene.nodes).length + " nodes, " + (bytes.byteLength / 1048576).toFixed(1) + " MB of glb \u2014 " + summary.text);
@@ -5419,18 +5444,25 @@ function drawTree() {
 function select(id) {
   state.selected = id;
   state.expanded.add(id);
-  if (editor) {
+  if (editor || inspecting) {
     for (let up = parentInScene(id); up !== null; up = parentInScene(up)) state.expanded.add(up);
     drawTree();
     drawComponents(id);
     viewer().then((drawing) => {
-      if (!drawing.attach(Number(id))) say("nothing drawn to move under " + labelOf(state.scene.nodes[id]));
+      if (!drawing.attach(Number(id)) && editor) say("nothing drawn to move under " + labelOf(state.scene.nodes[id]));
     });
     return;
   }
   drawTree();
   drawComponents(id);
   showNode(id);
+}
+function deselect() {
+  state.selected = null;
+  drawTree();
+  drawComponents(null);
+  viewer().then((drawing) => drawing.attach(null), () => {
+  });
 }
 function parentInScene(id) {
   for (const [candidate, node] of Object.entries(state.scene?.nodes ?? {})) {
@@ -5439,10 +5471,12 @@ function parentInScene(id) {
   return null;
 }
 async function moveInPlace(nodeId, value) {
-  const indices = Object.values(state.scene?.nodes ?? {}).filter((node) => node.nodeId === nodeId).map((node) => Number(node.id));
-  if (indices.length === 0) return false;
+  const placedAt = () => Object.values(state.scene?.nodes ?? {}).filter((node) => node.nodeId === nodeId).map((node) => Number(node.id));
+  if (placedAt().length === 0) return false;
   const drawing = await viewer();
-  if (drawing.dragging()) return false;
+  await drawing.settled();
+  const indices = placedAt();
+  if (indices.length === 0 || drawing.dragging()) return false;
   if (!drawing.setLocal(indices, value)) return false;
   for (const index of indices) state.components.delete(String(index));
   state.glb = null;
@@ -5450,9 +5484,12 @@ async function moveInPlace(nodeId, value) {
   return true;
 }
 async function deleteInPlace(nodeId) {
-  const ids = Object.values(state.scene?.nodes ?? {}).filter((node) => node.nodeId === nodeId).map((node) => node.id);
-  if (ids.length === 0) return true;
+  const placedAt = () => Object.values(state.scene?.nodes ?? {}).filter((node) => node.nodeId === nodeId).map((node) => node.id);
+  if (placedAt().length === 0) return true;
   const drawing = await viewer();
+  await drawing.settled();
+  const ids = placedAt();
+  if (ids.length === 0) return true;
   if (drawing.dragging()) return false;
   drawing.hide(ids.map(Number));
   const replace = (list, id, children) => {
@@ -5490,12 +5527,6 @@ function placedOnce(id) {
 async function startEditing({ onMoved, onDeleted }) {
   const drawing = await viewer();
   editor = { onMoved, onDeleted };
-  const deselect = () => {
-    state.selected = null;
-    drawTree();
-    drawComponents(null);
-    drawing.attach(null);
-  };
   await drawing.enableEditing({
     onPick: (index) => {
       if (index === null) {
@@ -5535,6 +5566,17 @@ async function startEditing({ onMoved, onDeleted }) {
   });
   return { dragging: () => drawing.dragging() };
 }
+async function startInspecting() {
+  if (!inspecting) {
+    inspecting = true;
+    document.body.classList.add("inspecting");
+    const heading = $("components").closest("section")?.querySelector("h2");
+    if (heading) heading.textContent = "Properties";
+    void drawComponents(state.selected);
+  }
+  const drawing = await viewer();
+  drawing.enableInspecting({ onPick: (index) => index === null ? deselect() : select(String(index)) });
+}
 async function componentsOf(id) {
   if (state.components.has(id)) return state.components.get(id);
   const versions = shownVersions();
@@ -5551,10 +5593,14 @@ async function componentsOf(id) {
   return carried;
 }
 async function drawComponents(id) {
+  if (inspecting) return drawProperties(id);
   const node = state.scene?.nodes[id];
   const panel = $("components");
   panel.innerHTML = "";
-  if (!node) return;
+  if (!node) {
+    panel.innerHTML = '<p class="empty">Select a node.</p>';
+    return;
+  }
   const header = document.createElement("div");
   header.className = "component";
   header.innerHTML = '<div class="type">' + labelOf(node) + '</div><div class="ref">' + node.id + "</div>";
@@ -5600,6 +5646,273 @@ async function drawComponents(id) {
     panel.append(block);
   }
 }
+var DRAWN_WITH = /^(khronos::gltf::|w3c::svg$|core::transform$|core::edges$)/;
+var TYPE_TITLES = {
+  "core::transform": "Placement",
+  "core::edges": "Edges",
+  "khronos::gltf::meshPrimitive": "Mesh",
+  "khronos::gltf::material": "Material",
+  "w3c::svg": "SVG drawing"
+};
+var ENTITY_FIELDS = {
+  ifcType: "IFC class",
+  globalId: "GlobalId",
+  expressId: "STEP id",
+  predefinedType: "Predefined type",
+  objectType: "Object type"
+};
+var UUID2 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function humanize(key) {
+  const words = String(key).replace(/^IfcRel/, "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+var isPlain = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+function formatNumber(value) {
+  return Number.isInteger(value) ? String(value) : String(+value.toFixed(4));
+}
+function formatSize(characters) {
+  return characters < 1024 ? characters + " characters" : characters < 1048576 ? (characters / 1024).toFixed(1) + " KB" : (characters / 1048576).toFixed(1) + " MB";
+}
+function formatValue(value) {
+  if (value === null || value === void 0 || value === "") return { text: "\u2014", kind: "none" };
+  if (typeof value === "boolean") return { text: value ? "Yes" : "No", kind: value ? "yes" : "no" };
+  if (typeof value === "number") return { text: formatNumber(value), kind: "num" };
+  if (typeof value === "string") {
+    if (UUID2.test(value)) return { text: value.slice(0, 8) + "\u2026", title: value, kind: "id" };
+    if (value.length > 140) {
+      return {
+        text: value.slice(0, 100).trimEnd() + "\u2026",
+        note: formatSize(value.length),
+        title: value.length <= 2e3 ? value : void 0
+      };
+    }
+    return { text: value };
+  }
+  if (Array.isArray(value)) {
+    if (value.length > 0 && value.every((one) => typeof one === "number")) {
+      if (value.length === 16) {
+        const rows = [0, 1, 2, 3].map((r2) => [0, 1, 2, 3].map((c) => formatNumber(value[c * 4 + r2])).join("  "));
+        return { text: rows.join("\n"), kind: "matrix" };
+      }
+      if (value.length <= 4) return { text: value.map(formatNumber).join(", "), kind: "num" };
+    }
+    if (value.length <= 3 && value.every((one) => typeof one === "string" && one.length < 40)) {
+      return { text: value.join(", ") };
+    }
+    const json2 = JSON.stringify(value);
+    return {
+      text: value.length + (value.length === 1 ? " value" : " values"),
+      kind: "none",
+      title: json2.length <= 2e3 ? json2 : void 0
+    };
+  }
+  const json = JSON.stringify(value);
+  return { text: "{\u2026}", kind: "none", title: json.length <= 2e3 ? json : void 0 };
+}
+function rowsOf(value, prefix = "", depth = 0) {
+  if (!isPlain(value)) return [{ key: prefix || "value", value }];
+  const rows = [];
+  for (const [key, inner] of Object.entries(value)) {
+    if (isPlain(inner) && depth < 2 && Object.keys(inner).length > 0) rows.push(...rowsOf(inner, prefix + key + " \u203A ", depth + 1));
+    else rows.push({ key: prefix + key, value: inner });
+  }
+  return rows;
+}
+function propertyGroups(node, carried) {
+  const of = (type) => carried.filter((component) => component.type === type);
+  const entity = of("ifc4::entity")[0]?.value;
+  const name = of("core::name")[0]?.id;
+  const identity = [];
+  if (name) identity.push({ key: "Name", value: name });
+  if (isPlain(entity)) {
+    for (const [key, value] of Object.entries(entity)) {
+      if (key === "name" && value === name) continue;
+      const label = ENTITY_FIELDS[key] ?? humanize(key);
+      if (isPlain(value)) identity.push(...rowsOf(value, label + " \u203A ", 1));
+      else identity.push({ key: label, value });
+    }
+  }
+  for (const inherit of of("core::inherit")) identity.push({ key: "Is a", value: inherit.id });
+  const children = of("core::child").length;
+  if (children > 0) identity.push({ key: "Holds", value: children + (children === 1 ? " part" : " parts") });
+  identity.push({ key: "Mosaic node", value: node.nodeId });
+  const groups = [{ title: "Identity", rows: identity, open: true }];
+  for (const set of of("ifc4::propertySet")) {
+    groups.push({
+      title: set.value?.name ?? set.id,
+      tag: "property set",
+      open: true,
+      rows: Object.entries(set.value?.properties ?? {}).map(([key, value]) => ({ key, value }))
+    });
+  }
+  for (const set of of("ifc4::quantitySet")) {
+    groups.push({
+      title: set.value?.name ?? set.id,
+      tag: "quantities",
+      open: true,
+      rows: Object.entries(set.value?.quantities ?? {}).map(([key, value]) => ({ key, value, unit: set.value?.kinds?.[key] }))
+    });
+  }
+  const shown = /* @__PURE__ */ new Set(["core::name", "core::child", "core::inherit", "ifc4::entity", "ifc4::propertySet", "ifc4::quantitySet"]);
+  const rest = carried.filter((component) => !shown.has(component.type));
+  const relations = rest.filter((component) => component.type.startsWith("ifc4::rel::"));
+  const other = rest.filter((component) => !component.type.startsWith("ifc4::rel::"));
+  const byType = /* @__PURE__ */ new Map();
+  for (const component of other) {
+    if (!byType.has(component.type)) byType.set(component.type, []);
+    byType.get(component.type).push(component);
+  }
+  const typed = [...byType].map(([type, components]) => {
+    const placement = type === "core::transform" && Array.isArray(components[0].value?.matrix) && components[0].value.matrix.length === 16;
+    const rows = placement ? [{ key: "position", value: components[0].value.matrix.slice(12, 15) }, { key: "matrix", value: components[0].value.matrix }] : components.flatMap((component) => {
+      const rows2 = component.value === null || component.value === void 0 ? [{ key: "reference", value: component.id }] : rowsOf(component.value);
+      return components.length > 1 ? rows2.map((row) => ({ ...row, key: component.id.slice(0, 8) + " \u203A " + row.key })) : rows2;
+    });
+    return { title: TYPE_TITLES[type] ?? type, tag: TYPE_TITLES[type] ? type : void 0, rows, open: !DRAWN_WITH.test(type) };
+  });
+  groups.push(...typed.filter((group) => group.open));
+  if (relations.length > 0) {
+    groups.push({
+      title: "Relationships",
+      open: false,
+      rows: relations.map((relation) => ({
+        key: humanize(relation.value?.ifcType ?? relation.type.slice("ifc4::rel::".length)),
+        value: relation.value?.name ?? relation.value?.globalId ?? relation.id
+      }))
+    });
+  }
+  groups.push(...typed.filter((group) => !group.open));
+  return groups;
+}
+function kindOf(carried) {
+  const entity = carried.find((component) => component.type === "ifc4::entity")?.value;
+  if (entity?.ifcType) return entity.ifcType;
+  if (carried.some((component) => component.type === "w3c::svg")) return "SVG drawing";
+  if (carried.some((component) => component.type === "khronos::gltf::meshPrimitive")) return "glTF mesh";
+  if (carried.some((component) => component.type === "core::child")) return "Group";
+  return "Node";
+}
+var element = (tag, className, text) => {
+  const made = document.createElement(tag);
+  if (className) made.className = className;
+  if (text !== void 0) made.textContent = text;
+  return made;
+};
+async function drawProperties(id) {
+  const node = state.scene?.nodes[id];
+  const panel = $("components");
+  panel.innerHTML = "";
+  if (!node) {
+    const hint = element("div", "props-hint");
+    hint.innerHTML = '<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="M5 3.5l13 6.2-5.6 1.7 3.6 6.3-2.4 1.4-3.6-6.3L5.8 17z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>';
+    hint.append(
+      element("p", "props-hint-main", "Click a part of the model to see what it carries."),
+      element("p", "props-hint-keys", "\u2191 selects what holds it \xB7 Esc lets go")
+    );
+    panel.append(hint);
+    return;
+  }
+  const head = element("div", "props-head");
+  const kind = element("span", "props-kind", "\u2026");
+  head.append(kind, element("div", "props-title", labelOf(node)));
+  const files = typeof source?.archivesWriting === "function" && node.nodeId ? source.archivesWriting(node.nodeId) : [];
+  if (files.length > 0) {
+    const from = element("div", "props-from");
+    from.title = files.length > 1 ? "Written in each of these archives: the first beneath, the others layered over it" : "The archive this part is written in";
+    from.append(element("span", "", "from"));
+    for (const file of files) from.append(element("span", "props-file", file));
+    head.append(from);
+  }
+  const parentId = parentInScene(id);
+  if (parentId !== null && state.scene.nodes[parentId]) {
+    const up = element("button", "props-parent");
+    up.type = "button";
+    up.title = "Select what holds it (\u2191)";
+    up.append(
+      element("span", "props-parent-arrow", "\u2191"),
+      "part of ",
+      element("span", "props-parent-name", labelOf(state.scene.nodes[parentId]))
+    );
+    up.onclick = () => select(parentId);
+    head.append(up);
+  }
+  panel.append(head);
+  const waiting = element("p", "empty", "reading what it carries\u2026");
+  panel.append(waiting);
+  let carried;
+  try {
+    carried = await componentsOf(id);
+  } catch (error) {
+    waiting.textContent = String(error.message ?? error);
+    return;
+  }
+  if (state.selected !== id) return;
+  waiting.remove();
+  kind.textContent = kindOf(carried);
+  if (carried.length === 0) {
+    panel.append(element("p", "empty", "This part carries nothing."));
+    return;
+  }
+  const groups = propertyGroups(node, carried);
+  const total = groups.reduce((sum, group) => sum + group.rows.length, 0);
+  const bar = element("div", "props-filter");
+  const filter = element("input");
+  filter.type = "search";
+  filter.placeholder = "Filter " + total + " properties";
+  filter.setAttribute("aria-label", "Filter properties");
+  bar.append(filter);
+  panel.append(bar);
+  const list = element("div", "props-groups");
+  for (const group of groups) {
+    const details = element("details", "props-group");
+    details.open = group.open;
+    details.dataset.open = String(group.open);
+    const summary = element("summary");
+    summary.append(element("span", "props-group-title", group.title));
+    if (group.tag) summary.append(element("span", "props-tag", group.tag));
+    summary.append(element("span", "props-count", String(group.rows.length)));
+    details.append(summary);
+    const table = element("table", "props-table");
+    const body = element("tbody");
+    for (const row of group.rows) {
+      const tr = element("tr");
+      const th = element("th", "", row.key);
+      th.scope = "row";
+      th.title = row.key;
+      const shown = formatValue(row.value);
+      const td = element("td", shown.kind ? "v-" + shown.kind : "");
+      td.append(element("span", "", shown.text));
+      if (shown.title) td.title = shown.title;
+      if (shown.note) td.append(element("span", "props-unit", shown.note));
+      if (row.unit) td.append(element("span", "props-unit", String(row.unit).toLowerCase()));
+      tr.append(th, td);
+      body.append(tr);
+    }
+    table.append(body);
+    details.append(table);
+    list.append(details);
+  }
+  const nothing = element("p", "empty", "Nothing matches.");
+  nothing.hidden = true;
+  list.append(nothing);
+  panel.append(list);
+  filter.addEventListener("input", () => {
+    const wanted = filter.value.trim().toLowerCase();
+    let matches = 0;
+    for (const details of list.querySelectorAll(".props-group")) {
+      let shown = 0;
+      for (const tr of details.querySelectorAll("tr")) {
+        const hit = !wanted || tr.textContent.toLowerCase().includes(wanted) || details.querySelector(".props-group-title").textContent.toLowerCase().includes(wanted);
+        tr.hidden = !hit;
+        if (hit) shown++;
+      }
+      details.hidden = shown === 0;
+      details.open = wanted ? shown > 0 : details.dataset.open === "true";
+      matches += shown;
+    }
+    nothing.hidden = matches > 0;
+  });
+}
 async function showNode(id) {
   const node = state.scene?.nodes[id];
   const [version] = shownVersions();
@@ -5626,8 +5939,14 @@ async function showEverything() {
   }
 }
 var stage = null;
-async function viewer() {
-  if (stage) return stage;
+function viewer() {
+  stage ??= loadStage().catch((error) => {
+    stage = null;
+    throw error;
+  });
+  return stage;
+}
+async function loadStage() {
   let parts;
   try {
     parts = await Promise.all([
@@ -5641,8 +5960,7 @@ async function viewer() {
   } catch (error) {
     throw new Error("the 3D view needs three.js from the CDN, which did not load: " + (error.message ?? error));
   }
-  stage = build(...parts);
-  return stage;
+  return build(...parts);
 }
 function build(THREE, orbit, gltf, environment, utils, svg) {
   const canvas = $("viewer");
@@ -5819,7 +6137,12 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     root.updateMatrixWorld(true);
     root.traverse((object) => {
       const drawn2 = drawingsOn(object);
-      if (drawn2) drawings.push(drawn2);
+      if (!drawn2) return;
+      drawings.push(drawn2);
+      const index = placed3d.nodeOf(object, false);
+      if (index === null) return;
+      drawn2.userData.node = index;
+      placed3d.drawings.set(index, drawn2);
     });
     root.traverse((object) => {
       if (!object.isMesh || !object.geometry) return;
@@ -5991,14 +6314,22 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     frustum.updateProjectionMatrix();
     key.shadow.normalBias = radius * 0.01;
   }
-  async function show2(bytes) {
+  let turns = Promise.resolve();
+  function show2(bytes) {
+    const turn = turns.then(() => draw(bytes));
+    turns = turn.catch(() => {
+    });
+    return turn;
+  }
+  const settled = () => turns;
+  async function draw(bytes) {
     await new Promise((resolve) => requestAnimationFrame(resolve));
     clear();
     const file = await new Promise((resolve, reject) => loader.parse(bytes, "", resolve, reject));
     placed3d.reset(file);
     const model = collapse(file.scene);
     content.add(model);
-    if (!editing || !lookedOnce) look(model);
+    if (!editing?.handle || !lookedOnce) look(model);
     lookedOnce = true;
     if (editing) editing.reattach();
     drawn = 0;
@@ -6027,6 +6358,8 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     // the one LineSegments holding every edge, in world space
     edges: /* @__PURE__ */ new Map(),
     // glTF node index -> [{ start, count }] vertex ranges in lines
+    drawings: /* @__PURE__ */ new Map(),
+    // glTF node index -> the group its SVG became, for picking it
     reset(file) {
       this.associations = file.parser?.associations ?? /* @__PURE__ */ new Map();
       this.world.clear();
@@ -6034,6 +6367,7 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
       this.children.clear();
       this.drawnBy.clear();
       this.byInstance.clear();
+      this.drawings.clear();
       this.drawnMeshes.clear();
       this.edges.clear();
       this.lines = null;
@@ -6109,14 +6443,28 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
   };
   let editing = null;
   let lookedOnce = false;
-  async function enableEditing({ onPick, onMoved, onDelete }) {
-    if (editing) return;
-    const { TransformControls } = await import("three/addons/controls/TransformControls.js");
-    const handle = new TransformControls(camera, canvas);
-    const proxy = new THREE.Object3D();
-    scene.add(proxy);
-    scene.add(handle.getHelper ? handle.getHelper() : handle);
-    handle.addEventListener("change", invalidate);
+  const raycaster = new THREE.Raycaster();
+  function pickAt(clientX, clientY) {
+    const box = canvas.getBoundingClientRect();
+    raycaster.setFromCamera(new THREE.Vector2(
+      (clientX - box.left) / box.width * 2 - 1,
+      -((clientY - box.top) / box.height) * 2 + 1
+    ), camera);
+    const targets = content.children.flatMap((model) => model.children).filter((one) => !one.isLine);
+    for (const hit of raycaster.intersectObjects(targets, true)) {
+      if (hit.object.isBatchedMesh) {
+        const index = hit.batchId === void 0 ? void 0 : placed3d.byInstance.get(hit.object)?.get(hit.batchId);
+        if (index !== void 0) return index;
+        continue;
+      }
+      for (let at = hit.object; at; at = at.parent) {
+        if (at.userData.node !== void 0) return at.userData.node;
+      }
+    }
+    return null;
+  }
+  function enablePicking({ onPick, busy = () => false }) {
+    if (editing) return null;
     const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#16867c";
     const outline = new THREE.Box3Helper(new THREE.Box3(), new THREE.Color(accent));
     outline.material.depthTest = false;
@@ -6125,6 +6473,57 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     outline.renderOrder = 999;
     outline.visible = false;
     scene.add(outline);
+    const proxy = new THREE.Object3D();
+    scene.add(proxy);
+    editing = {
+      handle: null,
+      remove: null,
+      proxy,
+      outline,
+      selected: null,
+      drag: null,
+      reattach: () => attach(editing.selected),
+      /** The instances tinted for the selection, to put back when it changes. */
+      tinted: [],
+      /** The selection's bounds in world space, as of the last time it was placed. */
+      bounds: new THREE.Box3()
+    };
+    let down = null;
+    canvas.addEventListener("pointerdown", (event) => {
+      down = { x: event.clientX, y: event.clientY };
+    });
+    canvas.addEventListener("pointerup", (event) => {
+      if (!down || busy()) return;
+      const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y);
+      down = null;
+      if (moved > 4) return;
+      const index = pickAt(event.clientX, event.clientY);
+      if (index !== null || editing.selected !== null) onPick(index);
+    });
+    window.addEventListener("keydown", (event) => {
+      if (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, .monaco-editor")) return;
+      if (event.key === "Escape") onPick(null);
+      else if (event.key === "ArrowUp") {
+        const parent = editing.selected === null ? null : placed3d.parent.get(editing.selected);
+        if (parent === null || parent === void 0) return;
+        onPick(parent);
+        event.preventDefault();
+      } else return;
+      invalidate();
+    });
+    return { forgetPress: () => {
+      down = null;
+    } };
+  }
+  async function enableEditing({ onPick, onMoved, onDelete }) {
+    if (editing) return;
+    const { TransformControls } = await import("three/addons/controls/TransformControls.js");
+    let handle = null;
+    const picking = enablePicking({ onPick, busy: () => handle?.dragging === true });
+    if (!picking) return;
+    handle = new TransformControls(camera, canvas);
+    scene.add(handle.getHelper ? handle.getHelper() : handle);
+    handle.addEventListener("change", invalidate);
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "stage-delete";
@@ -6137,72 +6536,30 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
       if (editing.selected !== null && !handle.dragging) onDelete?.();
     });
     canvas.parentElement?.append(remove);
-    editing = {
-      handle,
-      proxy,
-      outline,
-      remove,
-      selected: null,
-      drag: null,
-      reattach: () => {
-      },
-      /** The instances tinted for the selection, to put back when it changes. */
-      tinted: [],
-      /** The selection's bounds in world space, as of the last time it was placed. */
-      bounds: new THREE.Box3()
-    };
-    const raycaster = new THREE.Raycaster();
-    let down = null;
-    canvas.addEventListener("pointerdown", (event) => {
-      down = { x: event.clientX, y: event.clientY };
-    });
-    canvas.addEventListener("pointerup", (event) => {
-      if (!down || handle.dragging) return;
-      const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y);
-      down = null;
-      if (moved > 4) return;
-      const box = canvas.getBoundingClientRect();
-      const pointer = new THREE.Vector2(
-        (event.clientX - box.left) / box.width * 2 - 1,
-        -((event.clientY - box.top) / box.height) * 2 + 1
-      );
-      raycaster.setFromCamera(pointer, camera);
-      for (const hit of raycaster.intersectObjects(content.children, true)) {
-        if (!hit.object.isBatchedMesh || hit.batchId === void 0) continue;
-        const index = placed3d.byInstance.get(hit.object)?.get(hit.batchId);
-        if (index !== void 0) {
-          onPick(index);
-          return;
-        }
-      }
-      if (editing.selected !== null) onPick(null);
-    });
+    editing.handle = handle;
+    editing.remove = remove;
     window.addEventListener("keydown", (event) => {
       if (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, .monaco-editor")) return;
       if (event.key === "w" || event.key === "W") handle.setMode("translate");
       else if (event.key === "e" || event.key === "E") handle.setMode("rotate");
       else if (event.key === "r" || event.key === "R") handle.setMode("scale");
-      else if (event.key === "Escape") onPick(null);
       else if (event.key === "Delete" || event.key === "Backspace") {
         if (editing.selected === null || handle.dragging) return;
         onDelete?.();
-        event.preventDefault();
-      } else if (event.key === "ArrowUp") {
-        const parent = editing.selected === null ? null : placed3d.parent.get(editing.selected);
-        if (parent === null || parent === void 0) return;
-        onPick(parent);
         event.preventDefault();
       } else return;
       invalidate();
     });
     handle.addEventListener("dragging-changed", (event) => {
       controls.enabled = !event.value;
-      down = null;
+      picking.forgetPress();
       if (event.value) beginDrag();
       else endDrag(onMoved);
     });
     handle.addEventListener("objectChange", duringDrag);
-    editing.reattach = () => attach(editing.selected);
+  }
+  function enableInspecting({ onPick }) {
+    enablePicking({ onPick });
   }
   const TINT = new THREE.Color(0.74, 1.1, 1.04);
   const UNTINTED = new THREE.Color(1, 1, 1);
@@ -6215,6 +6572,8 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
         if (geometry < 0 || !instance.batch.getBoundingBoxAt(geometry, one)) continue;
         box.union(one.applyMatrix4(instance.world));
       }
+      const drawing = placed3d.drawings.get(node);
+      if (drawing) box.union(one.setFromObject(drawing));
     }
     return box;
   }
@@ -6227,9 +6586,9 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     untint();
     editing.selected = index;
     const world = index === null ? void 0 : placed3d.world.get(index);
-    editing.remove.hidden = !world;
+    if (editing.remove) editing.remove.hidden = !world;
     if (!world) {
-      editing.handle.detach();
+      editing.handle?.detach();
       editing.outline.visible = false;
       invalidate();
       return false;
@@ -6251,7 +6610,7 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
       editing.outline.visible = false;
     }
     editing.proxy.updateMatrixWorld(true);
-    editing.handle.attach(editing.proxy);
+    editing.handle?.attach(editing.proxy);
     invalidate();
     return true;
   }
@@ -6377,7 +6736,7 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     if (editing && editing.selected !== null && indices.includes(Number(editing.selected))) attach(null);
     invalidate();
   }
-  return { show: show2, clear, enableEditing, attach, dragging, setLocal, hide };
+  return { show: show2, settled, clear, enableEditing, enableInspecting, attach, dragging, setLocal, hide };
 }
 async function intoViewer(saying, pending) {
   say(saying);
@@ -6487,6 +6846,8 @@ async function start(from) {
   state.scene = null;
   state.selected = null;
   state.glb = null;
+  stage?.then((drawing) => drawing.attach(null), () => {
+  });
   const upload = $("file")?.closest("label");
   if (upload && !canUpload()) upload.hidden = true;
   await loadTesserae();
@@ -6614,6 +6975,7 @@ var EMBEDDED = new URLSearchParams(location.search).has("embed");
 var EDITING = new URLSearchParams(location.search).has("edit");
 var CHANNEL = new URLSearchParams(location.search).get("channel");
 var ME = new URLSearchParams(location.search).get("me") ?? void 0;
+var INSPECTING = new URLSearchParams(location.search).has("inspect") && !EDITING;
 var tellParent = EMBEDDED && window.parent !== window ? (edit, label) => {
   window.parent.postMessage({
     kind: "mosaic-edit",
@@ -6733,6 +7095,8 @@ async function show(example, openFiles, onFilesToggled) {
     });
     document.title = `${example.name} \u2014 Mosaic edit (${me})`;
     say2(`editing as ${me}` + (caught > 0 ? `, caught up on ${caught} edit${caught === 1 ? "" : "s"}` : "") + ` \u2014 click a part and drag it (${EDIT_KEYS})`);
+  } else if (INSPECTING) {
+    await startInspecting();
   }
   if (warnings.length > 0) {
     const panel = document.getElementById("warnings");

@@ -68,6 +68,12 @@ let source = null;
  */
 let editor = null;
 
+/**
+ * Set by `startInspecting`, for `?inspect`: clicking the model picks a part and the panel
+ * beside it shows what that part carries, as tables rather than as the rows it is stored as.
+ */
+let inspecting = false;
+
 /** The types of source that offer more than reading, for the parts of the UI that need it. */
 const canUpload = () => typeof source?.add === "function";
 
@@ -263,7 +269,7 @@ async function loadScene() {
     state.glb = null;
     $("export-glb").disabled = true;
     $("tree").innerHTML = '<p class="empty">Tick a tessera to show it.</p>';
-    $("components").innerHTML = '<p class="empty">Select a node.</p>';
+    void drawComponents(null);
     $("warnings").hidden = true;
     try { (await viewer()).clear(); } catch {}
     say("");
@@ -293,7 +299,7 @@ async function loadScene() {
     drawTesserae();
     drawTree();
     drawWarnings();
-    $("components").innerHTML = '<p class="empty">Select a node.</p>';
+    void drawComponents(null);
 
     // The same bytes, drawn. Nothing is fetched twice.
     const drawing = await viewer();
@@ -409,19 +415,27 @@ function drawTree() {
 function select(id) {
   state.selected = id;
   state.expanded.add(id);
-  if (editor) {
+  if (editor || inspecting) {
     // The row has to be visible to be seen selected, so everything above it opens.
     for (let up = parentInScene(id); up !== null; up = parentInScene(up)) state.expanded.add(up);
     drawTree();
     drawComponents(id);
     viewer().then(drawing => {
-      if (!drawing.attach(Number(id))) say("nothing drawn to move under " + labelOf(state.scene.nodes[id]));
+      if (!drawing.attach(Number(id)) && editor) say("nothing drawn to move under " + labelOf(state.scene.nodes[id]));
     });
     return;
   }
   drawTree();
   drawComponents(id);
   showNode(id);
+}
+
+/** Lets go of whatever is selected: the tree, the panel and the drawing all let go. */
+function deselect() {
+  state.selected = null;
+  drawTree();
+  drawComponents(null);
+  viewer().then(drawing => drawing.attach(null), () => {});
 }
 
 /** The node a scene node hangs under, or null for a root. */
@@ -437,15 +451,23 @@ function parentInScene(id) {
  * again: every place the node is drawn moves, with whatever hangs under it. Resolves with
  * whether it could; if not -- the node is not drawn, or a part is being dragged -- the
  * caller should `reload()` when it can.
+ *
+ * A draw still under way is waited for first. The scene is known before it is drawn, so
+ * an edit that arrives during the first, slow load used to find the node in the tree but
+ * nothing drawn to move, and drew the whole model a second time. Moving it once it is
+ * there costs nothing.
  */
 export async function moveInPlace(nodeId, value) {
-  const indices = Object.values(state.scene?.nodes ?? {})
+  const placedAt = () => Object.values(state.scene?.nodes ?? {})
     .filter(node => node.nodeId === nodeId)
     .map(node => Number(node.id));
-  if (indices.length === 0) return false;
+  if (placedAt().length === 0) return false;
 
   const drawing = await viewer();
-  if (drawing.dragging()) return false;
+  await drawing.settled();
+  // The scene may have been read again while the draw was waited for.
+  const indices = placedAt();
+  if (indices.length === 0 || drawing.dragging()) return false;
   if (!drawing.setLocal(indices, value)) return false;
 
   // What the components panel holds for them is out of date now, and so is the glb the
@@ -462,14 +484,20 @@ export async function moveInPlace(nodeId, value) {
  * with its children hung where it was -- they are not deleted, and are drawn on where they
  * were. Resolves with whether it could; if not -- a part is being dragged -- the caller
  * should `reload()` when it can.
+ *
+ * As with a move, a draw still under way is waited for first: hiding from a drawing that
+ * is not there yet hid nothing, and the draw then put the deleted part on screen.
  */
 export async function deleteInPlace(nodeId) {
-  const ids = Object.values(state.scene?.nodes ?? {})
+  const placedAt = () => Object.values(state.scene?.nodes ?? {})
     .filter(node => node.nodeId === nodeId)
     .map(node => node.id);
-  if (ids.length === 0) return true; // not on show: nothing to take away
+  if (placedAt().length === 0) return true; // not on show: nothing to take away
 
   const drawing = await viewer();
+  await drawing.settled();
+  const ids = placedAt();
+  if (ids.length === 0) return true;
   if (drawing.dragging()) return false;
   drawing.hide(ids.map(Number));
 
@@ -537,13 +565,6 @@ function placedOnce(id) {
 export async function startEditing({ onMoved, onDeleted }) {
   const drawing = await viewer();
   editor = { onMoved, onDeleted };
-  const deselect = () => {
-    // Deselecting: the tree, the components panel and the handle all let go.
-    state.selected = null;
-    drawTree();
-    drawComponents(null);
-    drawing.attach(null);
-  };
   await drawing.enableEditing({
     onPick: index => {
       if (index === null) {
@@ -588,6 +609,23 @@ export async function startEditing({ onMoved, onDeleted }) {
 }
 
 /**
+ * Turns the viewer into an inspector, for `?inspect`: clicking the model picks a part and
+ * the panel beside it -- Properties, rather than Components -- shows what the part carries
+ * as tables. Nothing can be moved. Safe to call again, as choosing another example does.
+ */
+export async function startInspecting() {
+  if (!inspecting) {
+    inspecting = true;
+    document.body.classList.add("inspecting");
+    const heading = $("components").closest("section")?.querySelector("h2");
+    if (heading) heading.textContent = "Properties";
+    void drawComponents(state.selected);
+  }
+  const drawing = await viewer();
+  drawing.enableInspecting({ onPick: index => index === null ? deselect() : select(String(index)) });
+}
+
+/**
  * What a node carries, read the first time it is asked for and kept afterwards.
  *
  * The tree was read with only the three component types it draws, so this is where the
@@ -616,11 +654,16 @@ async function componentsOf(id) {
 }
 
 async function drawComponents(id) {
+  if (inspecting) return drawProperties(id);
+
   const node = state.scene?.nodes[id];
   const panel = $("components");
   panel.innerHTML = "";
 
-  if (!node) return;
+  if (!node) {
+    panel.innerHTML = '<p class="empty">Select a node.</p>';
+    return;
+  }
 
   const header = document.createElement("div");
   header.className = "component";
@@ -680,6 +723,338 @@ async function drawComponents(id) {
   }
 }
 
+// --- the properties panel, for ?inspect ---------------------------------------
+// The Components panel shows a node the way it is stored: each component, its reference
+// and its row, as JSON. That is the right view for someone reading the format and the wrong
+// one for someone asking what a wall is. This shows the same components as a person would
+// look them up: the part's identity first, then each property set and quantity set as a
+// table of its own, and the technical rest -- placement, geometry -- folded away below.
+
+/** Component types that say how a part is drawn rather than what it is: folded by default. */
+const DRAWN_WITH = /^(khronos::gltf::|w3c::svg$|core::transform$|core::edges$)/;
+
+/** What a few well-known types are called in a heading. */
+const TYPE_TITLES = {
+  "core::transform": "Placement",
+  "core::edges": "Edges",
+  "khronos::gltf::meshPrimitive": "Mesh",
+  "khronos::gltf::material": "Material",
+  "w3c::svg": "SVG drawing",
+};
+
+/** What the fields of an IFC entity are called in the table. */
+const ENTITY_FIELDS = {
+  ifcType: "IFC class",
+  globalId: "GlobalId",
+  expressId: "STEP id",
+  predefinedType: "Predefined type",
+  objectType: "Object type",
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** `predefinedType` as "Predefined type", `RelAssociatesMaterial` as "Associates material". */
+function humanize(key) {
+  const words = String(key).replace(/^IfcRel/, "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+const isPlain = value => value !== null && typeof value === "object" && !Array.isArray(value);
+
+function formatNumber(value) {
+  return Number.isInteger(value) ? String(value) : String(+value.toFixed(4));
+}
+
+function formatSize(characters) {
+  return characters < 1024 ? characters + " characters"
+    : characters < 1048576 ? (characters / 1024).toFixed(1) + " KB"
+    : (characters / 1048576).toFixed(1) + " MB";
+}
+
+/**
+ * A value as a cell shows it: short enough to read at a glance, and whole on hover where
+ * whole is still readable. An SVG is megabytes of markup and a matrix is sixteen numbers;
+ * neither is worth reading in a table, but both are worth knowing the shape of.
+ */
+function formatValue(value) {
+  if (value === null || value === undefined || value === "") return { text: "—", kind: "none" };
+  if (typeof value === "boolean") return { text: value ? "Yes" : "No", kind: value ? "yes" : "no" };
+  if (typeof value === "number") return { text: formatNumber(value), kind: "num" };
+  if (typeof value === "string") {
+    if (UUID.test(value)) return { text: value.slice(0, 8) + "…", title: value, kind: "id" };
+    if (value.length > 140) {
+      return { text: value.slice(0, 100).trimEnd() + "…", note: formatSize(value.length),
+               title: value.length <= 2000 ? value : undefined };
+    }
+    return { text: value };
+  }
+  if (Array.isArray(value)) {
+    if (value.length > 0 && value.every(one => typeof one === "number")) {
+      // A glTF matrix is column-major: row r is every fourth number from r.
+      if (value.length === 16) {
+        const rows = [0, 1, 2, 3].map(r => [0, 1, 2, 3].map(c => formatNumber(value[c * 4 + r])).join("  "));
+        return { text: rows.join("\n"), kind: "matrix" };
+      }
+      if (value.length <= 4) return { text: value.map(formatNumber).join(", "), kind: "num" };
+    }
+    if (value.length <= 3 && value.every(one => typeof one === "string" && one.length < 40)) {
+      return { text: value.join(", ") };
+    }
+    const json = JSON.stringify(value);
+    return { text: value.length + (value.length === 1 ? " value" : " values"), kind: "none",
+             title: json.length <= 2000 ? json : undefined };
+  }
+  const json = JSON.stringify(value);
+  return { text: "{…}", kind: "none", title: json.length <= 2000 ? json : undefined };
+}
+
+/** An object as rows: nested objects open into "outer › inner" keys, two levels deep. */
+function rowsOf(value, prefix = "", depth = 0) {
+  if (!isPlain(value)) return [{ key: prefix || "value", value }];
+  const rows = [];
+  for (const [key, inner] of Object.entries(value)) {
+    if (isPlain(inner) && depth < 2 && Object.keys(inner).length > 0) rows.push(...rowsOf(inner, prefix + key + " › ", depth + 1));
+    else rows.push({ key: prefix + key, value: inner });
+  }
+  return rows;
+}
+
+/**
+ * What a node carries, sorted into the groups the panel shows, in the order it shows them:
+ * who it is, its property sets, its quantity sets, anything else it was given, how it is
+ * related to the rest of the model, and last how it is drawn.
+ */
+function propertyGroups(node, carried) {
+  const of = type => carried.filter(component => component.type === type);
+  const entity = of("ifc4::entity")[0]?.value;
+  const name = of("core::name")[0]?.id;
+
+  const identity = [];
+  if (name) identity.push({ key: "Name", value: name });
+  if (isPlain(entity)) {
+    for (const [key, value] of Object.entries(entity)) {
+      if (key === "name" && value === name) continue;
+      const label = ENTITY_FIELDS[key] ?? humanize(key);
+      // A storey's elevation and the like arrive grouped, as the entity's own attributes.
+      if (isPlain(value)) identity.push(...rowsOf(value, label + " › ", 1));
+      else identity.push({ key: label, value });
+    }
+  }
+  for (const inherit of of("core::inherit")) identity.push({ key: "Is a", value: inherit.id });
+  const children = of("core::child").length;
+  if (children > 0) identity.push({ key: "Holds", value: children + (children === 1 ? " part" : " parts") });
+  identity.push({ key: "Mosaic node", value: node.nodeId });
+
+  const groups = [{ title: "Identity", rows: identity, open: true }];
+
+  for (const set of of("ifc4::propertySet")) {
+    groups.push({
+      title: set.value?.name ?? set.id, tag: "property set", open: true,
+      rows: Object.entries(set.value?.properties ?? {}).map(([key, value]) => ({ key, value })),
+    });
+  }
+  for (const set of of("ifc4::quantitySet")) {
+    groups.push({
+      title: set.value?.name ?? set.id, tag: "quantities", open: true,
+      rows: Object.entries(set.value?.quantities ?? {})
+        .map(([key, value]) => ({ key, value, unit: set.value?.kinds?.[key] })),
+    });
+  }
+
+  const shown = new Set(["core::name", "core::child", "core::inherit", "ifc4::entity", "ifc4::propertySet", "ifc4::quantitySet"]);
+  const rest = carried.filter(component => !shown.has(component.type));
+  const relations = rest.filter(component => component.type.startsWith("ifc4::rel::"));
+  const other = rest.filter(component => !component.type.startsWith("ifc4::rel::"));
+
+  // One group per type, with every component of that type in it.
+  const byType = new Map();
+  for (const component of other) {
+    if (!byType.has(component.type)) byType.set(component.type, []);
+    byType.get(component.type).push(component);
+  }
+  const typed = [...byType].map(([type, components]) => {
+    const placement = type === "core::transform" && Array.isArray(components[0].value?.matrix)
+      && components[0].value.matrix.length === 16;
+    const rows = placement
+      // Where it is, read off the matrix, ahead of the matrix itself.
+      ? [{ key: "position", value: components[0].value.matrix.slice(12, 15) }, { key: "matrix", value: components[0].value.matrix }]
+      : components.flatMap(component => {
+        const rows = component.value === null || component.value === undefined
+          ? [{ key: "reference", value: component.id }]
+          : rowsOf(component.value);
+        // Several of one type are told apart by their reference.
+        return components.length > 1 ? rows.map(row => ({ ...row, key: component.id.slice(0, 8) + " › " + row.key })) : rows;
+      });
+    return { title: TYPE_TITLES[type] ?? type, tag: TYPE_TITLES[type] ? type : undefined, rows, open: !DRAWN_WITH.test(type) };
+  });
+
+  groups.push(...typed.filter(group => group.open));
+  if (relations.length > 0) {
+    groups.push({
+      title: "Relationships", open: false,
+      rows: relations.map(relation => ({
+        key: humanize(relation.value?.ifcType ?? relation.type.slice("ifc4::rel::".length)),
+        value: relation.value?.name ?? relation.value?.globalId ?? relation.id,
+      })),
+    });
+  }
+  groups.push(...typed.filter(group => !group.open));
+  return groups;
+}
+
+/** What kind of thing a node is, for the chip over its name. */
+function kindOf(carried) {
+  const entity = carried.find(component => component.type === "ifc4::entity")?.value;
+  if (entity?.ifcType) return entity.ifcType;
+  if (carried.some(component => component.type === "w3c::svg")) return "SVG drawing";
+  if (carried.some(component => component.type === "khronos::gltf::meshPrimitive")) return "glTF mesh";
+  if (carried.some(component => component.type === "core::child")) return "Group";
+  return "Node";
+}
+
+const element = (tag, className, text) => {
+  const made = document.createElement(tag);
+  if (className) made.className = className;
+  if (text !== undefined) made.textContent = text;
+  return made;
+};
+
+async function drawProperties(id) {
+  const node = state.scene?.nodes[id];
+  const panel = $("components");
+  panel.innerHTML = "";
+
+  if (!node) {
+    const hint = element("div", "props-hint");
+    hint.innerHTML = '<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="M5 3.5l13 6.2-5.6 1.7 3.6 6.3-2.4 1.4-3.6-6.3L5.8 17z" '
+      + 'fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>';
+    hint.append(element("p", "props-hint-main", "Click a part of the model to see what it carries."),
+                element("p", "props-hint-keys", "↑ selects what holds it · Esc lets go"));
+    panel.append(hint);
+    return;
+  }
+
+  const head = element("div", "props-head");
+  const kind = element("span", "props-kind", "…");
+  head.append(kind, element("div", "props-title", labelOf(node)));
+
+  // Which file the part came from, where the source can say: the point of an example that
+  // brings several together.
+  const files = typeof source?.archivesWriting === "function" && node.nodeId ? source.archivesWriting(node.nodeId) : [];
+  if (files.length > 0) {
+    const from = element("div", "props-from");
+    from.title = files.length > 1
+      ? "Written in each of these archives: the first beneath, the others layered over it"
+      : "The archive this part is written in";
+    from.append(element("span", "", "from"));
+    for (const file of files) from.append(element("span", "props-file", file));
+    head.append(from);
+  }
+
+  // A click lands on the smallest thing drawn, which in a converted building is often a
+  // piece of geometry under the element rather than the element: what it is part of is
+  // one click away, as ↑ is one key away.
+  const parentId = parentInScene(id);
+  if (parentId !== null && state.scene.nodes[parentId]) {
+    const up = element("button", "props-parent");
+    up.type = "button";
+    up.title = "Select what holds it (↑)";
+    up.append(element("span", "props-parent-arrow", "↑"), "part of ",
+              element("span", "props-parent-name", labelOf(state.scene.nodes[parentId])));
+    up.onclick = () => select(parentId);
+    head.append(up);
+  }
+  panel.append(head);
+
+  const waiting = element("p", "empty", "reading what it carries…");
+  panel.append(waiting);
+
+  let carried;
+  try {
+    carried = await componentsOf(id);
+  } catch (error) {
+    waiting.textContent = String(error.message ?? error);
+    return;
+  }
+  // As in the Components panel: what is selected now, not what was when this was asked.
+  if (state.selected !== id) return;
+  waiting.remove();
+
+  kind.textContent = kindOf(carried);
+  if (carried.length === 0) {
+    panel.append(element("p", "empty", "This part carries nothing."));
+    return;
+  }
+
+  const groups = propertyGroups(node, carried);
+  const total = groups.reduce((sum, group) => sum + group.rows.length, 0);
+
+  const bar = element("div", "props-filter");
+  const filter = element("input");
+  filter.type = "search";
+  filter.placeholder = "Filter " + total + " properties";
+  filter.setAttribute("aria-label", "Filter properties");
+  bar.append(filter);
+  panel.append(bar);
+
+  const list = element("div", "props-groups");
+  for (const group of groups) {
+    const details = element("details", "props-group");
+    details.open = group.open;
+    details.dataset.open = String(group.open);
+
+    const summary = element("summary");
+    summary.append(element("span", "props-group-title", group.title));
+    if (group.tag) summary.append(element("span", "props-tag", group.tag));
+    summary.append(element("span", "props-count", String(group.rows.length)));
+    details.append(summary);
+
+    const table = element("table", "props-table");
+    const body = element("tbody");
+    for (const row of group.rows) {
+      const tr = element("tr");
+      const th = element("th", "", row.key);
+      th.scope = "row";
+      th.title = row.key;
+      const shown = formatValue(row.value);
+      const td = element("td", shown.kind ? "v-" + shown.kind : "");
+      td.append(element("span", "", shown.text));
+      if (shown.title) td.title = shown.title;
+      if (shown.note) td.append(element("span", "props-unit", shown.note));
+      if (row.unit) td.append(element("span", "props-unit", String(row.unit).toLowerCase()));
+      tr.append(th, td);
+      body.append(tr);
+    }
+    table.append(body);
+    details.append(table);
+    list.append(details);
+  }
+  const nothing = element("p", "empty", "Nothing matches.");
+  nothing.hidden = true;
+  list.append(nothing);
+  panel.append(list);
+
+  // Filtering opens every group with a match and hides the rest; clearing it puts each
+  // group back the way it started.
+  filter.addEventListener("input", () => {
+    const wanted = filter.value.trim().toLowerCase();
+    let matches = 0;
+    for (const details of list.querySelectorAll(".props-group")) {
+      let shown = 0;
+      for (const tr of details.querySelectorAll("tr")) {
+        const hit = !wanted || tr.textContent.toLowerCase().includes(wanted)
+          || details.querySelector(".props-group-title").textContent.toLowerCase().includes(wanted);
+        tr.hidden = !hit;
+        if (hit) shown++;
+      }
+      details.hidden = shown === 0;
+      details.open = wanted ? shown > 0 : details.dataset.open === "true";
+      matches += shown;
+    }
+    nothing.hidden = matches > 0;
+  });
+}
+
 /**
  * One node on its own, asked for through the API's own nodes endpoint.
  *
@@ -730,12 +1105,24 @@ async function showEverything() {
  * It is a dynamic import rather than a static one so that a machine with no internet
  * still gets the tree, the components and the uploads: only this panel goes dark, and it
  * says why. The specifiers resolve through the import map in the head.
+ *
+ * What is kept is the promise, not what it resolves to. The first draw and the editor both
+ * ask for the stage while three.js is still on its way -- the editor some 300 ms later,
+ * once it has heard from the other tabs -- and on a cold cache the import takes longer
+ * than that. Keeping the result instead let both of them find nothing kept and build a
+ * stage each, on the same canvas: two renderers sharing one GL context, two cameras and
+ * two render loops, the model drawn in one and the editing handle in the other. Whichever
+ * rendered last that frame was what showed, so the view jumped between them.
  */
 let stage = null;
 
-async function viewer() {
-  if (stage) return stage;
+function viewer() {
+  // A failed import is not kept, so the next ask tries again.
+  stage ??= loadStage().catch(error => { stage = null; throw error; });
+  return stage;
+}
 
+async function loadStage() {
   let parts;
   try {
     parts = await Promise.all([
@@ -751,8 +1138,7 @@ async function viewer() {
                     + (error.message ?? error));
   }
 
-  stage = build(...parts);
-  return stage;
+  return build(...parts);
 }
 
 function build(THREE, orbit, gltf, environment, utils, svg) {
@@ -1123,7 +1509,13 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     root.updateMatrixWorld(true);
     root.traverse(object => {
       const drawn = drawingsOn(object);
-      if (drawn) drawings.push(drawn);
+      if (!drawn) return;
+      drawings.push(drawn);
+      // Kept against its node, so a click on the drawing picks the node that carries it.
+      const index = placed3d.nodeOf(object, false);
+      if (index === null) return;
+      drawn.userData.node = index;
+      placed3d.drawings.set(index, drawn);
     });
 
     root.traverse(object => {
@@ -1388,7 +1780,27 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     key.shadow.normalBias = radius * 0.01;
   }
 
-  async function show(bytes) {
+  /**
+   * The draws asked for, in turn.
+   *
+   * A draw is several awaits long -- a frame, then the parse -- and two that overlap would
+   * each clear what was there before either had added anything, and then both add their
+   * model: the old picture and the new one on top of each other. That is what an edit
+   * arriving while the first, slow draw is still under way did, since it draws again. So
+   * each draw waits for the one before it, and the last one asked for is what stays.
+   */
+  let turns = Promise.resolve();
+
+  function show(bytes) {
+    const turn = turns.then(() => draw(bytes));
+    turns = turn.catch(() => {});
+    return turn;
+  }
+
+  /** Resolves once every draw asked for so far has finished, whether or not it worked. */
+  const settled = () => turns;
+
+  async function draw(bytes) {
     // Parsing a few hundred megabytes blocks the thread, so let the status line paint
     // before it starts rather than after it has finished.
     await new Promise(resolve => requestAnimationFrame(resolve));
@@ -1404,7 +1816,8 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     content.add(model);
     // While editing, a redraw after an edit keeps the camera where it was: the point of
     // the edit was to look at that part, and being thrown back to the whole model is not.
-    if (!editing || !lookedOnce) look(model);
+    // Only picking, a redraw is another model, and is looked at afresh.
+    if (!editing?.handle || !lookedOnce) look(model);
     lookedOnce = true;
     if (editing) editing.reattach();
 
@@ -1432,11 +1845,12 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     drawnMeshes: new Set(), // the loaded meshes that went into a batch, so can be moved
     lines: null,          // the one LineSegments holding every edge, in world space
     edges: new Map(),     // glTF node index -> [{ start, count }] vertex ranges in lines
+    drawings: new Map(),  // glTF node index -> the group its SVG became, for picking it
 
     reset(file) {
       this.associations = file.parser?.associations ?? new Map();
       this.world.clear(); this.parent.clear(); this.children.clear();
-      this.drawnBy.clear(); this.byInstance.clear();
+      this.drawnBy.clear(); this.byInstance.clear(); this.drawings.clear();
       this.drawnMeshes.clear(); this.edges.clear(); this.lines = null;
       // The tinted instances belonged to batches that were just thrown away.
       if (editing) { editing.tinted = []; editing.outline.visible = false; }
@@ -1514,29 +1928,54 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     },
   };
 
-  // --- editing: pick a part, drag it -----------------------------------------
+  // --- picking a part, and editing it -----------------------------------------
+  /**
+   * What is picked, and how it is shown: set once clicking can pick parts. Picking is all
+   * that inspecting does; editing adds the handle and the delete button, which are null
+   * otherwise.
+   */
   let editing = null;
   /** Whether the camera has been put on a model yet; while editing, it is only done once. */
   let lookedOnce = false;
 
   /**
-   * Turns on picking and the transform handle. Only `mosaic edit` asks for this.
+   * The glTF node a click at this point on the canvas lands on, or null for nothing.
    *
-   * `onPick(index)` is called with the glTF node index a click landed on, or null for a click
- * on nothing, or Esc. `onMoved(index,
-   * local)` is called when a drag ends, with the node's new transform relative to its
-   * parent, as translation, rotation and scale. `onDelete()` is called for the Delete or
-   * Backspace key, to delete whatever is selected.
+   * Only what stands for a node is tried: the batches and the drawings. The edges are left
+   * out, since a line is hit anywhere within a world unit of it -- a metre, on a building --
+   * and testing every one of them on each click is most of the cost of a click.
    */
-  async function enableEditing({ onPick, onMoved, onDelete }) {
-    if (editing) return;
-    const { TransformControls } = await import("three/addons/controls/TransformControls.js");
+  const raycaster = new THREE.Raycaster();
+  function pickAt(clientX, clientY) {
+    const box = canvas.getBoundingClientRect();
+    raycaster.setFromCamera(new THREE.Vector2(
+      ((clientX - box.left) / box.width) * 2 - 1,
+      -((clientY - box.top) / box.height) * 2 + 1), camera);
 
-    const handle = new TransformControls(camera, canvas);
-    const proxy = new THREE.Object3D();
-    scene.add(proxy);
-    scene.add(handle.getHelper ? handle.getHelper() : handle);
-    handle.addEventListener("change", invalidate);
+    const targets = content.children.flatMap(model => model.children).filter(one => !one.isLine);
+    for (const hit of raycaster.intersectObjects(targets, true)) {
+      if (hit.object.isBatchedMesh) {
+        const index = hit.batchId === undefined ? undefined : placed3d.byInstance.get(hit.object)?.get(hit.batchId);
+        if (index !== undefined) return index;
+        continue;
+      }
+      for (let at = hit.object; at; at = at.parent) {
+        if (at.userData.node !== undefined) return at.userData.node;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Turns on picking: a click on the model -- a click, not an orbit -- picks the part under
+   * it, and the part picked is shown tinted and boxed. `onPick(index)` is called with the
+   * glTF node index, or null for a click on nothing or Esc; ↑ picks what holds the part.
+   *
+   * `busy()` says when a click is not a pick, such as while the handle is being dragged.
+   * Returns a way to forget a press already under way, or null if picking was on already.
+   */
+  function enablePicking({ onPick, busy = () => false }) {
+    if (editing) return null;
 
     // The selection is shown twice over: tinted, which reads on a light surface, and boxed,
     // which reads on any surface -- a tint multiplies the material's colour, so on black
@@ -1549,6 +1988,68 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     outline.renderOrder = 999;
     outline.visible = false;
     scene.add(outline);
+
+    // Where the handle sits, when there is one.
+    const proxy = new THREE.Object3D();
+    scene.add(proxy);
+
+    editing = {
+      handle: null, remove: null, proxy, outline, selected: null, drag: null,
+      reattach: () => attach(editing.selected),
+      /** The instances tinted for the selection, to put back when it changes. */
+      tinted: [],
+      /** The selection's bounds in world space, as of the last time it was placed. */
+      bounds: new THREE.Box3(),
+    };
+
+    let down = null;
+    canvas.addEventListener("pointerdown", event => { down = { x: event.clientX, y: event.clientY }; });
+    canvas.addEventListener("pointerup", event => {
+      if (!down || busy()) return;
+      const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y);
+      down = null;
+      if (moved > 4) return; // an orbit, not a click
+
+      const index = pickAt(event.clientX, event.clientY);
+      // A click on nothing -- the sky, the ground around the model -- lets go of the selection.
+      if (index !== null || editing.selected !== null) onPick(index);
+    });
+
+    window.addEventListener("keydown", event => {
+      if (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, .monaco-editor")) return;
+      if (event.key === "Escape") onPick(null);
+      else if (event.key === "ArrowUp") {
+        // A click lands on the smallest part under it; this climbs to what holds it.
+        const parent = editing.selected === null ? null : placed3d.parent.get(editing.selected);
+        if (parent === null || parent === undefined) return;
+        onPick(parent);
+        event.preventDefault();
+      }
+      else return;
+      invalidate();
+    });
+
+    return { forgetPress: () => { down = null; } };
+  }
+
+  /**
+   * Turns on picking and the transform handle. Only `mosaic edit` asks for this.
+   *
+   * `onPick(index)` is called with the glTF node index a click landed on, or null for a click
+   * on nothing, or Esc. `onMoved(index, local)` is called when a drag ends, with the node's
+   * new transform relative to its parent, as translation, rotation and scale. `onDelete()`
+   * is called for the Delete or Backspace key, to delete whatever is selected.
+   */
+  async function enableEditing({ onPick, onMoved, onDelete }) {
+    if (editing) return;
+    const { TransformControls } = await import("three/addons/controls/TransformControls.js");
+
+    let handle = null;
+    const picking = enablePicking({ onPick, busy: () => handle?.dragging === true });
+    if (!picking) return;
+    handle = new TransformControls(camera, canvas);
+    scene.add(handle.getHelper ? handle.getHelper() : handle);
+    handle.addEventListener("change", invalidate);
 
     // A button for the Delete key, in the corner of the 3D panel while something is
     // selected: on a phone or tablet there is no key to press.
@@ -1568,55 +2069,17 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     });
     canvas.parentElement?.append(remove);
 
-    editing = {
-      handle, proxy, outline, remove, selected: null, drag: null, reattach: () => {},
-      /** The instances tinted for the selection, to put back when it changes. */
-      tinted: [],
-      /** The selection's bounds in world space, as of the last time it was placed. */
-      bounds: new THREE.Box3(),
-    };
-
-    const raycaster = new THREE.Raycaster();
-    let down = null;
-
-    canvas.addEventListener("pointerdown", event => { down = { x: event.clientX, y: event.clientY }; });
-    canvas.addEventListener("pointerup", event => {
-      if (!down || handle.dragging) return;
-      const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y);
-      down = null;
-      if (moved > 4) return; // an orbit, not a click
-
-      const box = canvas.getBoundingClientRect();
-      const pointer = new THREE.Vector2(
-        ((event.clientX - box.left) / box.width) * 2 - 1,
-        -((event.clientY - box.top) / box.height) * 2 + 1);
-      raycaster.setFromCamera(pointer, camera);
-
-      for (const hit of raycaster.intersectObjects(content.children, true)) {
-        if (!hit.object.isBatchedMesh || hit.batchId === undefined) continue;
-        const index = placed3d.byInstance.get(hit.object)?.get(hit.batchId);
-        if (index !== undefined) { onPick(index); return; }
-      }
-      // A click on nothing -- the sky, the ground around the model -- lets go of the selection.
-      if (editing.selected !== null) onPick(null);
-    });
+    editing.handle = handle;
+    editing.remove = remove;
 
     window.addEventListener("keydown", event => {
       if (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, .monaco-editor")) return;
       if (event.key === "w" || event.key === "W") handle.setMode("translate");
       else if (event.key === "e" || event.key === "E") handle.setMode("rotate");
       else if (event.key === "r" || event.key === "R") handle.setMode("scale");
-      else if (event.key === "Escape") onPick(null);
       else if (event.key === "Delete" || event.key === "Backspace") {
         if (editing.selected === null || handle.dragging) return;
         onDelete?.();
-        event.preventDefault();
-      }
-      else if (event.key === "ArrowUp") {
-        // A click lands on the smallest part under it; this climbs to what holds it.
-        const parent = editing.selected === null ? null : placed3d.parent.get(editing.selected);
-        if (parent === null || parent === undefined) return;
-        onPick(parent);
         event.preventDefault();
       }
       else return;
@@ -1626,12 +2089,15 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     handle.addEventListener("dragging-changed", event => {
       controls.enabled = !event.value;
       // Letting go of the handle is not a click on whatever is under it.
-      down = null;
+      picking.forgetPress();
       if (event.value) beginDrag(); else endDrag(onMoved);
     });
     handle.addEventListener("objectChange", duringDrag);
+  }
 
-    editing.reattach = () => attach(editing.selected);
+  /** Turns on picking alone, for looking at what a part carries: no handle, nothing moves. */
+  function enableInspecting({ onPick }) {
+    enablePicking({ onPick });
   }
 
   /** How a selected part is tinted: a little towards the accent, a little brighter. */
@@ -1648,6 +2114,8 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
         if (geometry < 0 || !instance.batch.getBoundingBoxAt(geometry, one)) continue;
         box.union(one.applyMatrix4(instance.world));
       }
+      const drawing = placed3d.drawings.get(node);
+      if (drawing) box.union(one.setFromObject(drawing));
     }
     return box;
   }
@@ -1658,7 +2126,8 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
   }
 
   /**
-   * Puts the handle on a glTF node, or takes it away with null.
+   * Selects a glTF node -- tinted, boxed, and with the handle on it while editing -- or lets
+   * go of it with null.
    *
    * The handle goes at the middle of what the node draws, not at the node's origin: a
    * converted model often keeps its geometry in world coordinates under nodes with no
@@ -1673,9 +2142,9 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     editing.selected = index;
     const world = index === null ? undefined : placed3d.world.get(index);
     // The delete button is there while something is selected, and only then.
-    editing.remove.hidden = !world;
+    if (editing.remove) editing.remove.hidden = !world;
     if (!world) {
-      editing.handle.detach();
+      editing.handle?.detach();
       editing.outline.visible = false;
       invalidate();
       return false;
@@ -1700,7 +2169,7 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     }
 
     editing.proxy.updateMatrixWorld(true);
-    editing.handle.attach(editing.proxy);
+    editing.handle?.attach(editing.proxy);
     invalidate();
     return true;
   }
@@ -1859,7 +2328,7 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     invalidate();
   }
 
-  return { show, clear, enableEditing, attach, dragging, setLocal, hide };
+  return { show, settled, clear, enableEditing, enableInspecting, attach, dragging, setLocal, hide };
 }
 
 async function intoViewer(saying, pending) {
@@ -2022,6 +2491,8 @@ export async function start(from) {
   state.scene = null;
   state.selected = null;
   state.glb = null;
+  // The drawing lets go of what was picked too: a pick is a place in the last model.
+  stage?.then(drawing => drawing.attach(null), () => {});
 
   // Uploading is the one thing not every source can do. Rather than offering a control
   // that would fail, the page drops it.

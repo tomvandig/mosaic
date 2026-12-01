@@ -177,13 +177,103 @@
   body.embed .edit-stats { flex: none; }
   body.embed header > :not(.status):not(.embed-open):not(.edit-stats) { display: none; }
   body.embed .embed-open {
-    display: inline; color: var(--accent); text-decoration: none; font-size: 12px;
+    display: inline; flex: none; white-space: nowrap; color: var(--accent); text-decoration: none; font-size: 12px;
   }
   body.embed .embed-open:hover { text-decoration: underline; }
   body.embed main { grid-template-columns: 1fr; }
   body.embed main > .column,
   body.embed main > section:last-child { display: none; }
   body.embed main > section { border-right: 0; }
+
+  /* --- inspecting -----------------------------------------------------------
+     `?inspect`: a click on the model shows what that part carries, in the panel beside
+     it. Embedded, that panel is brought back beside the 3D view -- and under it on a
+     narrow screen, where side by side would leave neither wide enough to read. */
+  body.embed.inspecting main { grid-template-columns: minmax(0, 1fr) clamp(240px, 34%, 340px); }
+  body.embed.inspecting main > section:last-child { display: flex; border-left: 1px solid var(--line); }
+  @media (max-width: 560px) {
+    body.embed.inspecting main { grid-template-columns: 1fr; grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); }
+    body.embed.inspecting main > section:last-child { border-left: 0; border-top: 1px solid var(--line); }
+  }
+  body.inspecting #components { padding: 0; }
+
+  .props-hint {
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    padding: 36px 20px; text-align: center; color: var(--dim);
+  }
+  .props-hint svg { color: var(--accent); margin-bottom: 6px; }
+  .props-hint p { margin: 0; }
+  .props-hint-main { color: var(--ink); }
+  .props-hint-keys { font-size: 11px; }
+
+  .props-head { padding: 12px 12px 2px; }
+  .props-kind {
+    display: inline-block; padding: 1px 8px; border-radius: 999px;
+    font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--accent); background: var(--accent-soft);
+  }
+  .props-title {
+    margin: 6px 0 4px; font-size: 15px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere;
+  }
+  .props-from { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; color: var(--dim); font-size: 11px; }
+  .props-file {
+    padding: 0 6px; border-radius: 4px; background: var(--sunk); color: var(--ink);
+    font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; overflow-wrap: anywhere;
+  }
+
+  .props-parent {
+    display: flex; gap: 5px; align-items: baseline; max-width: 100%; margin-top: 6px;
+    padding: 2px 8px 2px 6px; font-size: 11px; color: var(--dim); text-align: left;
+    background: transparent; border: 1px solid var(--line); border-radius: 6px;
+  }
+  .props-parent-arrow { color: var(--accent); }
+  .props-parent-name { color: var(--ink); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .props-parent:hover .props-parent-name { color: var(--accent); }
+
+  /* The filter stays in reach while the tables scroll under it. */
+  .props-filter {
+    position: sticky; top: 0; z-index: 1; padding: 8px 12px; background: var(--bg);
+    border-bottom: 1px solid var(--line);
+  }
+  .props-filter input {
+    width: 100%; padding: 5px 9px; font: inherit; color: var(--ink);
+    background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  }
+  .props-filter input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+  .props-group { border-bottom: 1px solid var(--line); }
+  .props-group[hidden] { display: none; }
+  .props-group > summary {
+    display: flex; align-items: baseline; gap: 6px; padding: 8px 12px;
+    cursor: pointer; list-style: none; user-select: none;
+  }
+  .props-group > summary::-webkit-details-marker { display: none; }
+  .props-group > summary::before { content: "▸"; flex: none; width: 10px; color: var(--dim); font-size: 10px; }
+  .props-group[open] > summary::before { content: "▾"; }
+  .props-group > summary:hover { background: var(--sunk); }
+  .props-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .props-group-title { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+  .props-tag { color: var(--dim); font-size: 10px; letter-spacing: .05em; text-transform: uppercase; white-space: nowrap; }
+  .props-count { margin-left: auto; color: var(--sand); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+  .props-table { width: 100%; margin-bottom: 6px; border-collapse: collapse; table-layout: fixed; }
+  .props-table tr:nth-child(even) { background: color-mix(in srgb, var(--sunk) 50%, transparent); }
+  .props-table tr:hover { background: var(--accent-soft); }
+  .props-table tr[hidden] { display: none; }
+  .props-table th, .props-table td {
+    padding: 3px 12px 3px 4px; text-align: left; vertical-align: top; overflow-wrap: anywhere;
+  }
+  .props-table th { width: 46%; padding-left: 28px; font-weight: 400; color: var(--dim); }
+  .props-table td { color: var(--ink); }
+  .props-table .v-num { font-variant-numeric: tabular-nums; }
+  .props-table .v-yes { color: var(--accent); font-weight: 600; }
+  .props-table .v-no, .props-table .v-none { color: var(--dim); }
+  .props-table .v-id { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--dim); }
+  .props-table .v-matrix span:first-child {
+    display: block; white-space: pre; overflow-x: auto;
+    font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; font-variant-numeric: tabular-nums;
+  }
+  .props-unit { margin-left: 5px; color: var(--dim); font-size: 10px; }
 
 /* How much has been edited, while editing: small, beside the status line. */
 .edit-stats {

@@ -66,6 +66,19 @@ test("what the archive writes itself is kept apart from what it imported", async
     assert.equal(overlap.length, 0, "nothing that came from the import is claimed as its own");
 });
 
+test("a part names the archive it was written in, across an import", async () => {
+    const source = await sourceOf("helmet-plaza.tsr");
+    const plaza = await LoadMosaicFile(new Uint8Array(fs.readFileSync(path.join(DATA_DIR, "helmet-plaza.tsr"))));
+    const helmet = await LoadMosaicFile(new Uint8Array(fs.readFileSync(path.join(DATA_DIR, "helmet.tsr"))));
+
+    const ownId = plaza.index.sections[0]!.nodes[0]!.id;
+    const importedId = [...collapseNodesByPath(helmet).keys()][0]!;
+
+    assert.deepEqual(source.archivesWriting(ownId), ["helmet-plaza.tsr"]);
+    assert.deepEqual(source.archivesWriting(importedId), ["helmet.tsr"], "an imported part names the import");
+    assert.deepEqual(source.archivesWriting("not-a-node"), []);
+});
+
 test("an import that is not a path is skipped, and said so", async () => {
     const warnings: string[] = [];
     const { top, graph } = await loadArchive(DIR, "linked-house.tsr", serve, warnings);

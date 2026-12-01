@@ -559,6 +559,32 @@ export class ArchiveSource implements MosaicSource {
         return reached;
     }
 
+    /**
+     * The archives that write a node, by file name, in the order they are layered: the one
+     * it was first written in, then any that write over it -- as an archive that gives an
+     * imported part a place of its own does. Which file a part came from is what an example
+     * bringing several together is about, and the merged file no longer knows.
+     */
+    archivesWriting(nodeId: string): string[] {
+        const names = new Set<string>();
+        for (const graph of this.graphs()) {
+            const visited = new Set<string>();
+            const visit = (url: string) => {
+                if (visited.has(url)) return;
+                visited.add(url);
+                const archive = graph.get(url);
+                if (!archive) return;
+                // What it imports lies beneath it, as when they are merged.
+                for (const imported of archive.imports) visit(imported);
+                if (archive.alone.index.sections.some(section => section.nodes.some(node => node.id === nodeId))) {
+                    names.add(archive.name);
+                }
+            };
+            for (const url of graph.keys()) visit(url);
+        }
+        return [...names];
+    }
+
     /** The versions named, in the order they were named, skipping any that are not here. */
     private resolve(refs: VersionRef[]): Array<{ ref: VersionRef; name: string; version: LoadedVersion }> {
         const found = [];

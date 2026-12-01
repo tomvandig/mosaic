@@ -5,6 +5,7 @@
  *   <MosaicViewer example="typed-boxes" />
  *   <MosaicViewer example="s1" height="520" caption="…" />
  *   <MosaicViewer example="helmet" files />      the archive's files open beneath it
+ *   <MosaicViewer example="s1" inspect />        click a part to see its properties beside it
  *
  * `example` is an id from the viewer's examples/index.json. Nothing is fetched until the
  * reader clicks the cover: an example can be tens of megabytes, and a page holding a few
@@ -17,11 +18,13 @@ const props = withDefaults(defineProps<{
     example: string;
     height?: number | string;
     files?: boolean;
+    inspect?: boolean;
     caption?: string;
     autoload?: boolean;
 }>(), {
     height: 420,
     files: false,
+    inspect: false,
     autoload: false,
 });
 
@@ -33,6 +36,8 @@ const { theme } = useData();
 const query = computed(() => {
     const search = new URLSearchParams({ example: props.example });
     if (props.files) search.set("files", "1");
+    // Kept in the link to the whole viewer too, so clicking parts works there as well.
+    if (props.inspect) search.set("inspect", "");
     return search.toString();
 });
 

@@ -5,7 +5,7 @@ import { mountEditor } from "./editor.ts";
 import { EDIT_KEYS, startSharedEditing } from "./shared-editing.ts";
 // @ts-expect-error -- the viewer is plain JavaScript, deliberately: it is the same file
 // the served build runs, and nothing in it needs types to be correct.
-import { reload, start } from "./app.js";
+import { reload, start, startInspecting } from "./app.js";
 
 /**
  * The viewer, with no server behind it.
@@ -39,6 +39,14 @@ const EDITING = new URLSearchParams(location.search).has("edit");
 const CHANNEL = new URLSearchParams(location.search).get("channel");
 /** `&me=<name>` names this editor, as the author of its edits; a fresh `tab-xxxx` when left out. */
 const ME = new URLSearchParams(location.search).get("me") ?? undefined;
+
+/**
+ * `?inspect` makes the parts clickable without making them movable: a click shows what the
+ * part carries -- its IFC class, property sets, quantities, which file it came from -- in a
+ * panel beside the model. Embedded, that panel is shown alongside the 3D view. Editing
+ * picks parts already, so with `?edit` this does nothing.
+ */
+const INSPECTING = new URLSearchParams(location.search).has("inspect") && !EDITING;
 
 /**
  * Embedded and editing, each edit made here is also told to the page around the frame, so
@@ -220,6 +228,8 @@ async function show(
         say(`editing as ${me}`
             + (caught > 0 ? `, caught up on ${caught} edit${caught === 1 ? "" : "s"}` : "")
             + ` — click a part and drag it (${EDIT_KEYS})`);
+    } else if (INSPECTING) {
+        await startInspecting();
     }
 
     if (warnings.length > 0) {
