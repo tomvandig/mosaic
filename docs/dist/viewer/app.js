@@ -6150,10 +6150,14 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
   scene.add(key, key.target);
   const ground = new THREE.Mesh(
     new THREE.PlaneGeometry(1, 1),
-    new THREE.ShadowMaterial({ opacity: 0.28 })
+    // It may lie on a drawing -- a map the model stands on -- and a drawing is unlit, so it
+    // shows no shadow of its own. Pulled towards the camera in depth, the ground's shadow
+    // draws over the drawing rather than flickering through it, from any distance.
+    new THREE.ShadowMaterial({ opacity: 0.28, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 })
   );
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
+  ground.renderOrder = 1;
   scene.add(ground);
   scene.add(new THREE.HemisphereLight(13623538, 10129277, 0.34));
   const content = new THREE.Group();
@@ -6287,6 +6291,7 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     if (group.children.length === 0) return null;
     group.scale.y = -1;
     group.applyMatrix4(object.matrixWorld);
+    group.userData.drawing = true;
     return group;
   }
   function collapse(root) {
@@ -6441,26 +6446,53 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
   }
   function look(at) {
     const box = new THREE.Box3();
+    const solid = new THREE.Box3();
+    const flat = [];
     at.updateMatrixWorld(true);
     at.traverse((object) => {
-      if (object.isBatchedMesh) {
-        if (object.boundingBox) box.union(object.boundingBox);
-      } else if (object.isMesh && object.geometry) {
+      if (object.userData?.drawing) {
+        const drawn2 = new THREE.Box3();
+        object.traverse((part) => {
+          if (!part.isMesh || !part.geometry) return;
+          part.geometry.computeBoundingBox();
+          drawn2.union(part.geometry.boundingBox.clone().applyMatrix4(part.matrixWorld));
+        });
+        if (drawn2.isEmpty()) return;
+        box.union(drawn2);
+        const size = drawn2.getSize(new THREE.Vector3());
+        if (size.y <= Math.max(size.x, size.z) * 1e-6) flat.push(drawn2);
+      } else if (object.isBatchedMesh) {
+        if (object.boundingBox) {
+          box.union(object.boundingBox);
+          solid.union(object.boundingBox);
+        }
+      } else if (object.isMesh && object.geometry && !inDrawing(object)) {
         object.geometry.computeBoundingBox();
-        box.union(object.geometry.boundingBox.clone().applyMatrix4(object.matrixWorld));
+        const bounds = object.geometry.boundingBox.clone().applyMatrix4(object.matrixWorld);
+        box.union(bounds);
+        solid.union(bounds);
       }
     });
     if (box.isEmpty()) return;
-    lightAround(box);
+    const under = solid.isEmpty() ? box : solid;
+    const level = flat.length > 0 ? Math.min(...flat.map((drawn2) => drawn2.min.y)) : under.min.y;
+    lightAround(under, level);
+    everything = box;
     aimAt(box);
+  }
+  let everything = null;
+  function inDrawing(object) {
+    for (let up = object.parent; up; up = up.parent) if (up.userData?.drawing) return true;
+    return false;
   }
   function aimAt(box, zoom = 1) {
     const middle = box.getCenter(new THREE.Vector3());
     const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1e-4);
     camera.near = radius / 1e3;
-    camera.far = radius * 100;
     const away = radius / Math.sin(camera.fov / 2 * Math.PI / 180) / zoom;
     camera.position.copy(middle).add(new THREE.Vector3(1, 0.55, 1).normalize().multiplyScalar(away));
+    const reach = everything ? camera.position.distanceTo(everything.getCenter(new THREE.Vector3())) + everything.getSize(new THREE.Vector3()).length() / 2 : 0;
+    camera.far = Math.max(radius * 100, reach * 4);
     camera.updateProjectionMatrix();
     controls.target.copy(middle);
     controls.update();
@@ -6473,12 +6505,12 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     aimAt(box, zoom);
     return true;
   }
-  function lightAround(box) {
+  function lightAround(box, level) {
     const middle = box.getCenter(new THREE.Vector3());
     const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1e-4);
     key.target.position.copy(middle);
     key.position.copy(middle).add(new THREE.Vector3(-0.7, 0.62, 0.5).normalize().multiplyScalar(radius * 2.5));
-    ground.position.set(middle.x, 36, middle.z);
+    ground.position.set(middle.x, level, middle.z);
     ground.scale.set(radius * 12, radius * 12, 1);
     const reach = radius * 2;
     const frustum = key.shadow.camera;

@@ -1261,10 +1261,16 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
    */
   const ground = new THREE.Mesh(
     new THREE.PlaneGeometry(1, 1),
-    new THREE.ShadowMaterial({ opacity: 0.28 }));
+    // It may lie on a drawing -- a map the model stands on -- and a drawing is unlit, so it
+    // shows no shadow of its own. Pulled towards the camera in depth, the ground's shadow
+    // draws over the drawing rather than flickering through it, from any distance.
+    new THREE.ShadowMaterial({ opacity: 0.28, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 }));
 
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
+  // After everything else see-through, a translucent sea included, so a shadow is not
+  // washed out by what it falls on.
+  ground.renderOrder = 1;
   scene.add(ground);
 
   scene.add(new THREE.HemisphereLight(0xcfe0f2, 0x9a8f7d, 0.34));
@@ -1512,6 +1518,7 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     // Flipped, then placed where its node is.
     group.scale.y = -1;
     group.applyMatrix4(object.matrixWorld);
+    group.userData.drawing = true;
 
     return group;
   }
@@ -1754,25 +1761,59 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     // Everything else here had its world matrix baked in, so its geometry is already
     // where it belongs.
     const box = new THREE.Box3();
+    // What stands up -- everything but the drawings -- and the drawings that lie flat.
+    const solid = new THREE.Box3();
+    const flat = [];
     at.updateMatrixWorld(true);
 
     at.traverse(object => {
-      if (object.isBatchedMesh) {
-        if (object.boundingBox) box.union(object.boundingBox);
-      } else if (object.isMesh && object.geometry) {
+      if (object.userData?.drawing) {
+        const drawn = new THREE.Box3();
+        object.traverse(part => {
+          if (!part.isMesh || !part.geometry) return;
+          part.geometry.computeBoundingBox();
+          drawn.union(part.geometry.boundingBox.clone().applyMatrix4(part.matrixWorld));
+        });
+        if (drawn.isEmpty()) return;
+        box.union(drawn);
+        const size = drawn.getSize(new THREE.Vector3());
+        if (size.y <= Math.max(size.x, size.z) * 1e-6) flat.push(drawn);
+      } else if (object.isBatchedMesh) {
+        if (object.boundingBox) {
+          box.union(object.boundingBox);
+          solid.union(object.boundingBox);
+        }
+      } else if (object.isMesh && object.geometry && !inDrawing(object)) {
         object.geometry.computeBoundingBox();
         // Through the object's own matrix, which is identity for anything whose placement
-        // was baked in and is not for a drawing: an svg is positioned by the group it is
-        // in, so measuring its geometry where it sits in the file would put it at the
-        // origin and leave the camera looking at the wrong place.
-        box.union(object.geometry.boundingBox.clone().applyMatrix4(object.matrixWorld));
+        // was baked in.
+        const bounds = object.geometry.boundingBox.clone().applyMatrix4(object.matrixWorld);
+        box.union(bounds);
+        solid.union(bounds);
       }
     });
 
     if (box.isEmpty()) return;
 
-    lightAround(box);
+    // The ground is what the model stands on: a drawing laid flat under it -- a plan on its
+    // floor, a map at sea level -- or, with none, the bottom of the model.
+    const under = solid.isEmpty() ? box : solid;
+    const level = flat.length > 0 ? Math.min(...flat.map(drawn => drawn.min.y)) : under.min.y;
+
+    // The light is on what casts a shadow. A map is flat and can be kilometres wider than
+    // the model on it, and a shadow stretched over all of that would be a blur.
+    lightAround(under, level);
+    everything = box;
     aimAt(box);
+  }
+
+  /** All that is drawn, as last measured: how far away the far clip plane has to be. */
+  let everything = null;
+
+  /** Whether an object is part of a drawing, which is measured whole, by its group. */
+  function inDrawing(object) {
+    for (let up = object.parent; up; up = up.parent) if (up.userData?.drawing) return true;
+    return false;
   }
 
   /**
@@ -1786,10 +1827,18 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     // A building is tens of metres across and a fitting is millimetres; near and far have
     // to follow the model rather than stay at the defaults, or one of the two z-fights.
     camera.near = radius / 1000;
-    camera.far = radius * 100;
 
     const away = radius / Math.sin((camera.fov / 2) * Math.PI / 180) / zoom;
     camera.position.copy(middle).add(new THREE.Vector3(1, 0.55, 1).normalize().multiplyScalar(away));
+
+    // Far enough for all of it, not only for what is framed: framed on one island, the map
+    // it stands on still runs kilometres to the horizon, and zooming out should find the
+    // rest of it there. A far plane costs next to nothing in depth precision -- the near
+    // one is what sets that -- so this errs long, with room to zoom out.
+    const reach = everything
+      ? camera.position.distanceTo(everything.getCenter(new THREE.Vector3())) + everything.getSize(new THREE.Vector3()).length() / 2
+      : 0;
+    camera.far = Math.max(radius * 100, reach * 4);
     camera.updateProjectionMatrix();
 
     controls.target.copy(middle);
@@ -1812,8 +1861,8 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     return true;
   }
 
-  /** Puts the key light, its shadow and the ground on what a box holds. */
-  function lightAround(box) {
+  /** Puts the key light and its shadow on what a box holds, and the ground at `level`. */
+  function lightAround(box, level) {
     const middle = box.getCenter(new THREE.Vector3());
     const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1e-4);
 
@@ -1829,7 +1878,7 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
 
     // Under the model, and wide enough that a shadow has somewhere to fall. It is clear
     // except where it is shadowed, so its size costs nothing to look at.
-    ground.position.set(middle.x, 36, middle.z);
+    ground.position.set(middle.x, level, middle.z);
     ground.scale.set(radius * 12, radius * 12, 1);
 
     // Wider than the model, because a low sun throws a shadow well past it, and a shadow
