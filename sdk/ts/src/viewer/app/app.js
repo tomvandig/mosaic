@@ -637,7 +637,8 @@ export async function startInspecting() {
  * Starts the view the way an example asks, once the scene is drawn: the camera framed on
  * some nodes and everything under them, and one node selected -- while parts can be picked,
  * by editing or inspecting, so that the panel beside the model shows what it carries. A
- * `zoom` above one comes that many times closer than framing all of what is named.
+ * `zoom` above one comes that many times closer than framing all of what is named; a
+ * `camera` puts it exactly where it says instead, looking from any side.
  * Nodes are named by their Mosaic id. One placed several times is framed everywhere it is,
  * and selected where it is placed first.
  */
@@ -650,7 +651,8 @@ export async function startWith(setup) {
     .filter(node => node.nodeId === id)
     .map(node => Number(node.id));
 
-  if (setup.frame?.length) drawing.frameOn(setup.frame.flatMap(placedAt), setup.zoom ?? 1);
+  if (setup.camera?.position && setup.camera?.target) drawing.lookFrom(setup.camera.position, setup.camera.target);
+  else if (setup.frame?.length) drawing.frameOn(setup.frame.flatMap(placedAt), setup.zoom ?? 1);
   if (setup.select && (editor || inspecting)) {
     const [first] = placedAt(setup.select);
     if (first !== undefined) select(String(first));
@@ -1824,12 +1826,28 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     const middle = box.getCenter(new THREE.Vector3());
     const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1e-4);
 
+    const away = radius / Math.sin((camera.fov / 2) * Math.PI / 180) / zoom;
+    standAt(middle.clone().add(new THREE.Vector3(1, 0.55, 1).normalize().multiplyScalar(away)), middle, radius);
+  }
+
+  /**
+   * Puts the camera exactly here, orbiting that point: a view somebody chose, which framing
+   * a box from the usual side could not give. The clip planes are set as if for what fills
+   * the view from that far away.
+   */
+  function lookFrom(position, target) {
+    const from = new THREE.Vector3(...position);
+    const at = new THREE.Vector3(...target);
+    const radius = Math.max(from.distanceTo(at) * Math.sin((camera.fov / 2) * Math.PI / 180), 1e-4);
+    standAt(from, at, radius);
+  }
+
+  /** The camera at `position`, orbiting `target`, with clip planes for a view `radius` across. */
+  function standAt(position, target, radius) {
     // A building is tens of metres across and a fitting is millimetres; near and far have
     // to follow the model rather than stay at the defaults, or one of the two z-fights.
     camera.near = radius / 1000;
-
-    const away = radius / Math.sin((camera.fov / 2) * Math.PI / 180) / zoom;
-    camera.position.copy(middle).add(new THREE.Vector3(1, 0.55, 1).normalize().multiplyScalar(away));
+    camera.position.copy(position);
 
     // Far enough for all of it, not only for what is framed: framed on one island, the map
     // it stands on still runs kilometres to the horizon, and zooming out should find the
@@ -1841,7 +1859,7 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     camera.far = Math.max(radius * 100, reach * 4);
     camera.updateProjectionMatrix();
 
-    controls.target.copy(middle);
+    controls.target.copy(target);
     controls.update();
     invalidate();
   }
@@ -2446,7 +2464,7 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     invalidate();
   }
 
-  return { show, settled, clear, frameOn, enableEditing, enableInspecting, attach, dragging, setLocal, hide };
+  return { show, settled, clear, frameOn, lookFrom, enableEditing, enableInspecting, attach, dragging, setLocal, hide };
 }
 
 async function intoViewer(saying, pending) {

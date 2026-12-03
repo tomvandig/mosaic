@@ -27,6 +27,12 @@ export interface ExampleStart {
      * shot with room to spare; 1.5 is half as close again, and trims the edges.
      */
     zoom?: number;
+    /**
+     * The camera exactly: where it stands and the point it orbits, in scene coordinates.
+     * For a view `frame` cannot give, since that always looks from the same side. Wins over
+     * `frame` and `zoom` when both are there.
+     */
+    camera?: { position: [number, number, number]; target: [number, number, number] };
     /** This one starts selected, where parts can be picked -- `?inspect` or `?edit`. */
     select?: string;
 }

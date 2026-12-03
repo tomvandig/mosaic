@@ -40,9 +40,18 @@
         "chesapeake-together.tsr"
       ],
       "start": {
-        "frame": [
-          "86bd2cad-1e19-595c-a89d-d928d6e609f0"
-        ],
+        "camera": {
+          "position": [
+            2244.1,
+            116.5,
+            -8089.2
+          ],
+          "target": [
+            1993.8,
+            -26.0,
+            -7677.1
+          ]
+        },
         "select": "a43185eb-c2c5-59e2-b246-8bff7693924c"
       }
     },

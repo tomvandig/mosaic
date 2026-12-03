@@ -5731,7 +5731,8 @@ async function startWith(setup) {
   const drawing = await viewer();
   await drawing.settled();
   const placedAt = (id) => Object.values(state.scene?.nodes ?? {}).filter((node) => node.nodeId === id).map((node) => Number(node.id));
-  if (setup.frame?.length) drawing.frameOn(setup.frame.flatMap(placedAt), setup.zoom ?? 1);
+  if (setup.camera?.position && setup.camera?.target) drawing.lookFrom(setup.camera.position, setup.camera.target);
+  else if (setup.frame?.length) drawing.frameOn(setup.frame.flatMap(placedAt), setup.zoom ?? 1);
   if (setup.select && (editor || inspecting)) {
     const [first] = placedAt(setup.select);
     if (first !== void 0) select(String(first));
@@ -6488,13 +6489,22 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
   function aimAt(box, zoom = 1) {
     const middle = box.getCenter(new THREE.Vector3());
     const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1e-4);
-    camera.near = radius / 1e3;
     const away = radius / Math.sin(camera.fov / 2 * Math.PI / 180) / zoom;
-    camera.position.copy(middle).add(new THREE.Vector3(1, 0.55, 1).normalize().multiplyScalar(away));
+    standAt(middle.clone().add(new THREE.Vector3(1, 0.55, 1).normalize().multiplyScalar(away)), middle, radius);
+  }
+  function lookFrom(position, target) {
+    const from = new THREE.Vector3(...position);
+    const at = new THREE.Vector3(...target);
+    const radius = Math.max(from.distanceTo(at) * Math.sin(camera.fov / 2 * Math.PI / 180), 1e-4);
+    standAt(from, at, radius);
+  }
+  function standAt(position, target, radius) {
+    camera.near = radius / 1e3;
+    camera.position.copy(position);
     const reach = everything ? camera.position.distanceTo(everything.getCenter(new THREE.Vector3())) + everything.getSize(new THREE.Vector3()).length() / 2 : 0;
     camera.far = Math.max(radius * 100, reach * 4);
     camera.updateProjectionMatrix();
-    controls.target.copy(middle);
+    controls.target.copy(target);
     controls.update();
     invalidate();
   }
@@ -6945,7 +6955,7 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     if (editing && editing.selected !== null && indices.includes(Number(editing.selected))) attach(null);
     invalidate();
   }
-  return { show: show2, settled, clear, frameOn, enableEditing, enableInspecting, attach, dragging, setLocal, hide };
+  return { show: show2, settled, clear, frameOn, lookFrom, enableEditing, enableInspecting, attach, dragging, setLocal, hide };
 }
 async function intoViewer(saying, pending) {
   say(saying);
