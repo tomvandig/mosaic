@@ -1,4 +1,10 @@
 {
   "name": "Chesapeake Bay Bridge-Tunnel",
-  "description": "An IFC 4.3 infrastructure model: bridge, road, tunnel and marine assets along an alignment, converted to Mosaic with its entities, property sets and quantities."
+  "description": "An IFC 4.3 infrastructure model: bridge, road, tunnel and marine assets along an alignment, converted to Mosaic with its entities, property sets and quantities.",
+  "start": {
+    "frame": [
+      "86bd2cad-1e19-595c-a89d-d928d6e609f0"
+    ],
+    "select": "a43185eb-c2c5-59e2-b246-8bff7693924c"
+  }
 }

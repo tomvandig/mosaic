@@ -14,6 +14,21 @@ export interface ExampleManifest {
     archives: string[];
     /** Which of them start ticked. All of them when left out. */
     shown?: string[];
+    /** How the view starts, rather than on the whole model with nothing selected. */
+    start?: ExampleStart;
+}
+
+/** Where an example's view starts, naming nodes by their Mosaic id. */
+export interface ExampleStart {
+    /** The camera starts framed on these and everything under them. */
+    frame?: string[];
+    /**
+     * How much closer than that the camera starts: 1, the default, has all of `frame` in
+     * shot with room to spare; 1.5 is half as close again, and trims the edges.
+     */
+    zoom?: number;
+    /** This one starts selected, where parts can be picked -- `?inspect` or `?edit`. */
+    select?: string;
 }
 
 export interface ExampleIndex {

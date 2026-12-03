@@ -5464,7 +5464,12 @@ function sceneFromGltf(gltf, versions) {
     nodes
   };
 }
-async function loadScene() {
+var sceneDrawn = Promise.resolve();
+function loadScene() {
+  sceneDrawn = drawScene();
+  return sceneDrawn;
+}
+async function drawScene() {
   const versions = shownVersions();
   drawTesserae();
   if (versions.length === 0) {
@@ -5720,6 +5725,17 @@ async function startInspecting() {
   }
   const drawing = await viewer();
   drawing.enableInspecting({ onPick: (index) => index === null ? deselect() : select(String(index)) });
+}
+async function startWith(setup) {
+  await sceneDrawn;
+  const drawing = await viewer();
+  await drawing.settled();
+  const placedAt = (id) => Object.values(state.scene?.nodes ?? {}).filter((node) => node.nodeId === id).map((node) => Number(node.id));
+  if (setup.frame?.length) drawing.frameOn(setup.frame.flatMap(placedAt), setup.zoom ?? 1);
+  if (setup.select && (editor || inspecting)) {
+    const [first] = placedAt(setup.select);
+    if (first !== void 0) select(String(first));
+  }
 }
 async function componentsOf(id) {
   if (state.components.has(id)) return state.components.get(id);
@@ -6435,15 +6451,31 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
       }
     });
     if (box.isEmpty()) return;
+    lightAround(box);
+    aimAt(box);
+  }
+  function aimAt(box, zoom = 1) {
     const middle = box.getCenter(new THREE.Vector3());
     const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1e-4);
     camera.near = radius / 1e3;
     camera.far = radius * 100;
-    const away = radius / Math.sin(camera.fov / 2 * Math.PI / 180);
+    const away = radius / Math.sin(camera.fov / 2 * Math.PI / 180) / zoom;
     camera.position.copy(middle).add(new THREE.Vector3(1, 0.55, 1).normalize().multiplyScalar(away));
     camera.updateProjectionMatrix();
     controls.target.copy(middle);
     controls.update();
+    invalidate();
+  }
+  function frameOn(indices, zoom = 1) {
+    const box = new THREE.Box3();
+    for (const index of indices) box.union(boundsOf(placed3d.subtree(index)));
+    if (box.isEmpty()) return false;
+    aimAt(box, zoom);
+    return true;
+  }
+  function lightAround(box) {
+    const middle = box.getCenter(new THREE.Vector3());
+    const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1e-4);
     key.target.position.copy(middle);
     key.position.copy(middle).add(new THREE.Vector3(-0.7, 0.62, 0.5).normalize().multiplyScalar(radius * 2.5));
     ground.position.set(middle.x, 36, middle.z);
@@ -6881,7 +6913,7 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     if (editing && editing.selected !== null && indices.includes(Number(editing.selected))) attach(null);
     invalidate();
   }
-  return { show: show2, settled, clear, enableEditing, enableInspecting, attach, dragging, setLocal, hide };
+  return { show: show2, settled, clear, frameOn, enableEditing, enableInspecting, attach, dragging, setLocal, hide };
 }
 async function intoViewer(saying, pending) {
   say(saying);
@@ -7247,6 +7279,7 @@ async function show(example, openFiles, onFilesToggled) {
   } else if (INSPECTING) {
     await startInspecting();
   }
+  if (example.start) await startWith(example.start);
   if (warnings.length > 0) {
     const panel = document.getElementById("warnings");
     if (panel) {

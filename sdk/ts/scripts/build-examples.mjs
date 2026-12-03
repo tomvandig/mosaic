@@ -153,6 +153,8 @@ async function discover(id) {
         ...(said.description ? { description: said.description } : {}),
         archives: said.archives ?? (roots.length > 0 ? roots : names),
         ...(said.shown ? { shown: said.shown } : {}),
+        // Where the view starts: framed on some nodes, one selected. See ExampleStart.
+        ...(said.start ? { start: said.start } : {}),
         bytes: names.reduce((sum, name) => sum + fs.statSync(path.join(directory, name)).size, 0),
         files: names.length,
     };
@@ -199,6 +201,7 @@ for (const example of EXAMPLES) {
         ...(example.description ? { description: example.description } : {}),
         archives: example.archives,
         ...(example.shown ? { shown: example.shown } : {}),
+        ...(example.start ? { start: example.start } : {}),
     });
 
     console.log(example.id.padEnd(14) + String(files.size).padStart(3) + " files  "

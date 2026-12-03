@@ -5,7 +5,7 @@ import { mountEditor } from "./editor.ts";
 import { EDIT_KEYS, startSharedEditing } from "./shared-editing.ts";
 // @ts-expect-error -- the viewer is plain JavaScript, deliberately: it is the same file
 // the served build runs, and nothing in it needs types to be correct.
-import { reload, start, startInspecting } from "./app.js";
+import { reload, start, startInspecting, startWith } from "./app.js";
 
 /**
  * The viewer, with no server behind it.
@@ -231,6 +231,9 @@ async function show(
     } else if (INSPECTING) {
         await startInspecting();
     }
+
+    // Where the example asks the view to start: framed on part of it, a part selected.
+    if (example.start) await startWith(example.start);
 
     if (warnings.length > 0) {
         const panel = document.getElementById("warnings");

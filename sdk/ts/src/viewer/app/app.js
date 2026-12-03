@@ -259,7 +259,15 @@ function sceneFromGltf(gltf, versions) {
   };
 }
 
-async function loadScene() {
+/** The newest drawing of the scene asked for, so that something can wait for it to be shown. */
+let sceneDrawn = Promise.resolve();
+
+function loadScene() {
+  sceneDrawn = drawScene();
+  return sceneDrawn;
+}
+
+async function drawScene() {
   const versions = shownVersions();
   drawTesserae();
 
@@ -623,6 +631,30 @@ export async function startInspecting() {
   }
   const drawing = await viewer();
   drawing.enableInspecting({ onPick: index => index === null ? deselect() : select(String(index)) });
+}
+
+/**
+ * Starts the view the way an example asks, once the scene is drawn: the camera framed on
+ * some nodes and everything under them, and one node selected -- while parts can be picked,
+ * by editing or inspecting, so that the panel beside the model shows what it carries. A
+ * `zoom` above one comes that many times closer than framing all of what is named.
+ * Nodes are named by their Mosaic id. One placed several times is framed everywhere it is,
+ * and selected where it is placed first.
+ */
+export async function startWith(setup) {
+  await sceneDrawn;
+  const drawing = await viewer();
+  await drawing.settled();
+
+  const placedAt = id => Object.values(state.scene?.nodes ?? {})
+    .filter(node => node.nodeId === id)
+    .map(node => Number(node.id));
+
+  if (setup.frame?.length) drawing.frameOn(setup.frame.flatMap(placedAt), setup.zoom ?? 1);
+  if (setup.select && (editor || inspecting)) {
+    const [first] = placedAt(setup.select);
+    if (first !== undefined) select(String(first));
+  }
 }
 
 /**
@@ -1739,6 +1771,15 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
 
     if (box.isEmpty()) return;
 
+    lightAround(box);
+    aimAt(box);
+  }
+
+  /**
+   * Puts the camera where everything in a box is in shot, and the clip planes around it --
+   * or, with a `zoom` above one, that many times closer, the edges of the box left out.
+   */
+  function aimAt(box, zoom = 1) {
     const middle = box.getCenter(new THREE.Vector3());
     const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1e-4);
 
@@ -1747,12 +1788,34 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     camera.near = radius / 1000;
     camera.far = radius * 100;
 
-    const away = radius / Math.sin((camera.fov / 2) * Math.PI / 180);
+    const away = radius / Math.sin((camera.fov / 2) * Math.PI / 180) / zoom;
     camera.position.copy(middle).add(new THREE.Vector3(1, 0.55, 1).normalize().multiplyScalar(away));
     camera.updateProjectionMatrix();
 
     controls.target.copy(middle);
     controls.update();
+    invalidate();
+  }
+
+  /**
+   * Starts the view on part of what is drawn rather than all of it: the camera framed on
+   * these glTF nodes and everything under them, from the usual direction. The light, its
+   * shadow and the ground stay on the whole model, so nothing outside the frame loses its
+   * shadow. `zoom` comes closer than that, as `aimAt` does. Says whether there was anything
+   * drawn to frame.
+   */
+  function frameOn(indices, zoom = 1) {
+    const box = new THREE.Box3();
+    for (const index of indices) box.union(boundsOf(placed3d.subtree(index)));
+    if (box.isEmpty()) return false;
+    aimAt(box, zoom);
+    return true;
+  }
+
+  /** Puts the key light, its shadow and the ground on what a box holds. */
+  function lightAround(box) {
+    const middle = box.getCenter(new THREE.Vector3());
+    const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1e-4);
 
     // The key light is placed on the model rather than on the world, so its shadow camera
     // covers exactly what is being looked at. An orthographic box any bigger than the model
@@ -2334,7 +2397,7 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     invalidate();
   }
 
-  return { show, settled, clear, enableEditing, enableInspecting, attach, dragging, setLocal, hide };
+  return { show, settled, clear, frameOn, enableEditing, enableInspecting, attach, dragging, setLocal, hide };
 }
 
 async function intoViewer(saying, pending) {
