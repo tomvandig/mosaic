@@ -4,6 +4,10 @@ import { CORE_TYPE } from "../core/schemas.ts";
 import { composeInPlace, type SelectionRequest, type SelectionResult } from "../Selection.ts";
 import type { MosaicDatabase } from "./Export.ts";
 import { componentFromRow, quoteIdentifier } from "./SqlTypes.ts";
+import { newVersion } from "../Versions.ts";
+
+/** An archive to read from, by file id: all of it, or only as far as one of its sections. */
+export type ScopedArchive = string | { file: string; through?: number };
 
 const UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
@@ -51,18 +55,27 @@ interface Reference {
  */
 export async function selectNodesFromDatabase(
     database: MosaicDatabase,
-    files: string | string[],
+    files: ScopedArchive | ScopedArchive[],
     request: SelectionRequest,
 ): Promise<SelectionResult> {
     // The archives arrive in layering order: an import sits underneath whatever imports
     // it, so where two of them write the same reference the later one wins -- the rule
-    // sections already follow inside one archive.
-    const fileIds = typeof files === "string" ? [files] : files;
+    // sections already follow inside one archive, in the order of their chain.
+    const archives = (Array.isArray(files) ? files : [files])
+        .map(entry => typeof entry === "string" ? { file: entry } : entry);
+    const fileIds = archives.map(entry => entry.file);
     if (fileIds.length === 0) {
         return { file: emptyFile(), nodeIds: [], missing: [...request.nodes], pulledIn: [] };
     }
 
     const scope = `file_id IN (${list(fileIds)})`;
+    /** An archive read only as far as one of its versions leaves out the sections past it. */
+    const through = (ordinal: string) => archives
+        .filter(entry => entry.through !== undefined)
+        .map(entry => ` AND NOT (file_id = ${literal(entry.file)} AND ${ordinal} > ${Math.trunc(entry.through!)})`)
+        .join("");
+    /** The scope for rows that belong to a section: nodes and references. */
+    const sectionScope = scope + through("section_ordinal");
     /** Which layer a row is on. Later in the list is nearer the top. */
     const layer = `list_position([${list(fileIds)}], file_id)`;
     const wanted = request.componentTypes && request.componentTypes.length > 0
@@ -71,7 +84,7 @@ export async function selectNodesFromDatabase(
 
     // --- which of the asked-for nodes exist ---------------------------------
     const present = new Set((await database.all(
-        `SELECT DISTINCT node_id FROM mosaic_node WHERE ${scope} AND node_id IN (${list(request.nodes)})`,
+        `SELECT DISTINCT node_id FROM mosaic_node WHERE ${sectionScope} AND node_id IN (${list(request.nodes)})`,
     )).map(row => String(row.node_id)));
 
     const missing = request.nodes.filter(id => !present.has(id));
@@ -102,7 +115,7 @@ export async function selectNodesFromDatabase(
                         row_number() OVER (PARTITION BY node_id, ref_id
                                            ORDER BY ${layer} DESC, section_ordinal DESC, ordinal DESC) AS rn
                  FROM mosaic_component_ref
-                 WHERE ${scope} AND type = ${literal(type)} AND operation <> 'PASS_THROUGH'
+                 WHERE ${sectionScope} AND type = ${literal(type)} AND operation <> 'PASS_THROUGH'
              ),
              links AS (SELECT node_id, ref_id FROM ranked WHERE rn = 1 AND operation <> 'DELETE'),
              tree(node_id) AS (
@@ -169,7 +182,7 @@ export async function selectNodesFromDatabase(
                         min(section_ordinal) OVER (PARTITION BY node_id, ref_id) AS first_section,
                         min(ordinal) OVER (PARTITION BY node_id, ref_id) AS first_ordinal
                  FROM mosaic_component_ref
-                 WHERE ${scope} AND node_id IN (${list(ids)}) AND operation <> 'PASS_THROUGH' ${only}
+                 WHERE ${sectionScope} AND node_id IN (${list(ids)}) AND operation <> 'PASS_THROUGH' ${only}
              )
              SELECT file_id, node_id, ref_id, type, idx FROM ranked
              WHERE rn = 1 AND operation <> 'DELETE'
@@ -248,7 +261,7 @@ export async function selectNodesFromDatabase(
         if (fresh.length === 0) break;
 
         const exists = new Set((await database.all(
-            `SELECT DISTINCT node_id FROM mosaic_node WHERE ${scope} AND node_id IN (${list(fresh)})`,
+            `SELECT DISTINCT node_id FROM mosaic_node WHERE ${sectionScope} AND node_id IN (${list(fresh)})`,
         )).map(row => String(row.node_id)));
 
         const added = fresh.filter(id => exists.has(id));
@@ -269,7 +282,7 @@ export async function selectNodesFromDatabase(
     const file = emptyFile();
     const [header] = await database.all(
         `SELECT mosaic_version FROM mosaic_file WHERE ${scope} ORDER BY ${layer} DESC LIMIT 1`);
-    file.index.header.MosaicVersion = String(header?.mosaic_version ?? "post-alpha");
+    file.index.header.mosaicVersion = String(header?.mosaic_version ?? "post-alpha");
 
     const byNode = new Map<string, Reference[]>();
     for (const reference of references) {
@@ -316,15 +329,19 @@ export async function selectNodesFromDatabase(
         });
     }
 
+    // As in memory, a selection is the version it was taken from, narrowed, and keeps its
+    // ids: the newest section in scope.
     const [provenance] = await database.all(
-        `SELECT section_id, data_version, author FROM mosaic_section
-         WHERE ${scope} ORDER BY ${layer} DESC, ordinal DESC LIMIT 1`);
+        `SELECT section_id, version, previous_version, author FROM mosaic_section
+         WHERE ${scope}${through("ordinal")} ORDER BY ${layer} DESC, ordinal DESC LIMIT 1`);
 
     file.index.sections.push({
         header: {
-            id: String(provenance?.section_id ?? "selection"),
+            id: provenance ? String(provenance.section_id) : newVersion(),
+            version: provenance ? String(provenance.version) : newVersion(),
+            ...(provenance?.previous_version !== null && provenance?.previous_version !== undefined
+                ? { previousVersion: String(provenance.previous_version) } : {}),
             message: `A selection of ${nodes.length} node(s)`,
-            dataVersion: String(provenance?.data_version ?? "1.0.0"),
             author: String(provenance?.author ?? ""),
             timestamp: new Date().toISOString(),
             application: "mosaic",

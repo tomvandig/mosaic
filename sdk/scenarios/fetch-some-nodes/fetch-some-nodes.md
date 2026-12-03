@@ -25,7 +25,7 @@ asked, and stores nothing.
 - **When** I fetch the front wall, asking for `tsr`
 - **Then** the answer loads as a Mosaic archive
 - **And** every reference in it resolves inside it
-- **And** I can publish it again as the first version of another tessera
+- **And** made into the first version of another tessera, it can be published there
 
 ## Scenario: I ask for only the components I care about
 

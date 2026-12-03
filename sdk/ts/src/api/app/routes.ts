@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { CreateTesseraVersionResponseState, NodeFetchFormat } from "../MosaicApiTypes.ts";
 import { ApiStore, BadRequest, type VersionRef } from "../Store.ts";
+import { LoadMosaicFile, WriteMosaicFile, type MosaicFile } from "../../MosaicFile.ts";
+import { headOf, rebaseOnto } from "../../Versions.ts";
 import { APP_PAGE } from "./page.ts";
 
 /**
@@ -89,26 +91,58 @@ export const APP_HANDLERS: Record<string, (request: AppRequest) => Promise<AppRe
     /**
      * Takes an uploaded archive and publishes it in one call: a tessera named after the
      * file, or a new version of one that already has that name.
+     *
+     * A file dropped on the page is meant as the next version of whatever it is named
+     * after, whichever tessera it was written as. So unless its new sections already carry
+     * on from the version the tessera is on, they are made new versions of it that do --
+     * the one thing the API itself would refuse, done here because the page is asking for
+     * exactly that. A new tessera takes the id the file gives it, where it can.
      */
     async "POST /app/upload"({ store, query, body }) {
         if (body.byteLength === 0) throw new BadRequest(`Nothing was uploaded`);
 
-        const name = (query.get("name") ?? "upload").replace(/\.tsr$/i, "");
-        const existing = (await store.listTesserae()).find(tessera => tessera.name === name);
+        let file: MosaicFile;
+        try {
+            file = await LoadMosaicFile(body);
+        } catch (error) {
+            // Answered the way the API answers a version it cannot read: as a state.
+            return {
+                status: 400,
+                json: {
+                    state: CreateTesseraVersionResponseState.ValidationError,
+                    validationErrors: [`The upload is not a readable Mosaic archive: ${error instanceof Error ? error.message : String(error)}`],
+                },
+            };
+        }
 
-        const tesseraId = existing?.id ?? randomUUID();
+        const name = (query.get("name") ?? "upload").replace(/\.tsr$/i, "");
+        const tesserae = await store.listTesserae();
+        const existing = tesserae.find(tessera => tessera.name === name);
+
+        const offered = headOf(file.index.sections)?.header.id;
+        const tesseraId = existing?.id
+            ?? (offered && !tesserae.some(tessera => tessera.id === offered) ? offered : randomUUID());
         if (!existing) await store.createTessera({ id: tesseraId, name });
+
+        const versions = await store.versionsOf(tesseraId);
+        const known = new Set(versions.map(version => version.versionId));
+        const head = versions.at(-1)?.versionId;
+        const fresh = file.index.sections.filter(section => !known.has(section.header.version));
+        const carriesOn = fresh.every((section, i) => section.header.id === tesseraId
+            && section.header.previousVersion === (i === 0 ? head : fresh[i - 1]!.header.version));
+
+        let bytes: Uint8Array = body;
+        if (!carriesOn) {
+            rebaseOnto(fresh, tesseraId, head);
+            bytes = await WriteMosaicFile(file);
+        }
 
         const blobId = randomUUID();
         await store.reserveBlob(blobId, tesseraId);
-        await store.writeBlob(blobId, body);
+        await store.writeBlob(blobId, Buffer.from(bytes));
 
-        const versionId = randomUUID();
-        const created = await store.createVersion(tesseraId, {
-            id: versionId,
-            previousTesseraVersionId: await store.latestVersionId(tesseraId),
-            blobId,
-        });
+        const created = await store.createVersion(tesseraId, { blobId });
+        const versionId = fresh.at(-1)?.header.version ?? head ?? "";
 
         return {
             status: created.state === CreateTesseraVersionResponseState.Ok ? 200 : 400,

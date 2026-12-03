@@ -41,7 +41,7 @@ Every route is under `/mosaic-api`.
 | `DELETE` | `/tesserae/{tesseraId}` | `delete_tessera` | Remove a tessera |
 | `POST` | `/tesserae/{tesseraId}/upload-mosaic-blob-url` | `uploadMosaicBlobUrl` | Reserve a blob to upload an archive into |
 | `PUT` | `/upload/{blobId}` | `upload` | Upload the archive's bytes |
-| `POST` | `/tesserae/{tesseraId}/versions` | `createTesseraVersion` | Turn an uploaded blob into a new version |
+| `POST` | `/tesserae/{tesseraId}/versions` | `createTesseraVersion` | Add the versions an uploaded archive holds |
 | `GET` | `/tesserae/{tesseraId}/versions/{versionId}` | `get_tessera_version` | One version and its provenance |
 | `PUT` | `/tesserae/{tesseraId}/versions/{versionId}/download-mosaic` | `tessera_Mosaic` | Build a download, answered with a blob URL |
 | `PUT` | `/download/{blobId}` | `download` | Fetch a blob's bytes |
@@ -53,9 +53,15 @@ Every route is under `/mosaic-api`.
 
 ## Publishing a version
 
-Publishing takes three calls. The bytes go to a blob, and the version is then created *from* the
-blob. That keeps the upload a plain `PUT` of a file, separate from the JSON request that describes
-it.
+Publishing takes three calls. The bytes go to a blob, and the versions are then created *from* the
+blob. That keeps the upload a plain `PUT` of a file, separate from the JSON request that names it.
+
+The archive says what the versions are. Every section of a Mosaic file is a version of one tessera:
+its header's `id` is the tessera, `version` the version, and `previousVersion` the version it was made
+on. So the API's ids are the file's: a `TesseraVersion`'s `versionId` and `previousVersionId` are a
+section's `version` and `previousVersion`, and its provenance is the rest of that header. Each section
+the tessera does not have yet becomes a version; an archive may hold the history before them too, or
+only what is new.
 
 ::: code-group
 
@@ -78,7 +84,7 @@ Content-Type: application/octet-stream
 POST /mosaic-api/tesserae/{tesseraId}/versions
 Content-Type: application/json
 
-{ "id": "…", "previousTesseraVersionId": "…", "blobId": "…" }
+{ "blobId": "…" }
 
 → 200  { "state": "OK", "validationErrors": [] }
 ```
@@ -89,12 +95,15 @@ Content-Type: application/json
 
 | `state` | Meaning |
 | --- | --- |
-| `OK` | The version was created |
-| `OUT_OF_DATE` | `previousTesseraVersionId` is not the version the tessera is currently on. Someone else published first |
-| `VALIDATION_ERROR` | The blob is not a valid Mosaic file. `validationErrors` says why |
+| `OK` | The new versions were added -- or there were none, since publishing the same versions again changes nothing |
+| `OUT_OF_DATE` | The first new version was made on an earlier version than the one the tessera is on. Someone else published first |
+| `VALIDATION_ERROR` | The blob is not a readable Mosaic file, a section belongs to another tessera, the new versions are not one line, or one was made on a version the tessera does not have. `validationErrors` says which |
 
-This is optimistic concurrency. A client always says which version it built on, and a stale one is
-refused rather than silently layered over someone else's work.
+This is optimistic concurrency, and the file carries it. Every version says which version it was made
+on, and one made on anything but the newest is refused rather than silently layered over someone
+else's work. A client that is out of date makes its versions again on top of the newest one -- new
+version ids, as a rebased commit gets a new hash -- and publishes those. A tessera's history is one
+line; a file can fork, the server cannot.
 
 ## Downloading
 
@@ -102,8 +111,8 @@ refused rather than silently layered over someone else's work.
 
 | `downloadType` | Answers with |
 | --- | --- |
-| `just_this_version` | The archive as it was published |
-| `whole_tessera_history_intact` | Every version up to this one, with every section kept |
+| `just_this_version` | This version alone: its one section, naming the version it was made on |
+| `whole_tessera_history_intact` | Every version up to this one, each its own section, in the order of the chain |
 | `whole_tessera_history_condensed` | The same history, collapsed to what is still in effect |
 | `whole_tessera_and_imports_history_condensed` | As above, with the tessera's imports included |
 
@@ -226,11 +235,11 @@ answering `400` as above, and otherwise answers `501 Not Implemented`.
 | --- | --- |
 | `TesseraStatus` | `id`, `name`, `latestVersion` |
 | `TesseraDetails` | `id`, `name`, `history: TesseraVersion[]` |
-| `TesseraVersion` | `tesseraId`, `versionId`, `previousVersionId`, `provenance` |
+| `TesseraVersion` | `tesseraId`, `versionId`, `previousVersionId?`, `provenance` -- one section of the tessera's archive |
 | `MosaicProvenanceData` | `author`, `timestamp`, `application`, `message` |
 | `CreateTesseraCommand` | `id`, `name` |
 | `UpdateTesseraCommand` | `name` |
-| `CreateTesseraVersionCommand` | `id`, `previousTesseraVersionId`, `blobId` |
+| `CreateTesseraVersionCommand` | `blobId` -- the versions are read from the archive |
 | `CreateTesseraVersionResponse` | `state`, `validationErrors` |
 | `BlobResponse` | `blobId`, `putURL` |
 | `TesseraVersionMosaicFile` | `blobUrl` |

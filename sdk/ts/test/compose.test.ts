@@ -14,6 +14,7 @@ import { mosaicToGltf, MOSAIC_COMPONENTS_EXTENSION } from "../src/composition/Mo
 import { writeGlb } from "../src/composition/GlbWriter.ts";
 import { composeArchive, composeArchiveToGlb, loadWithImports, glbOutputPath } from "../src/composition/ComposeFs.ts";
 import { DATA_DIR, examplePath, readExample, resolveExampleSchema } from "./fixtures.ts";
+import { nameUuid } from "../src/Versions.ts";
 
 const BOX_GLB = path.join(DATA_DIR, "gltf", "box.glb");
 
@@ -241,11 +242,11 @@ test("composing follows imports and merges them underneath the importing file", 
     fs.writeFileSync(path.join(out, "annotations.mosaic.json"), JSON.stringify({
         components: { "acme::geometry::wall": [{ name: "Annotated wall", height: 2.4 }] },
         index: {
-            header: { MosaicVersion: "post-alpha" },
+            header: { mosaicVersion: "post-alpha" },
             imports: [{ uri: "box.tsr" }],
             componentTables: [],
             sections: [{
-                header: { id: "a", message: "", dataVersion: "1.0.0", author: "", timestamp: "", application: "" },
+                header: { id: nameUuid("test/a"), version: nameUuid("test/a/1"), message: "", author: "", timestamp: "", application: "" },
                 nodes: [{
                     id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
                     components: [{ type: "acme::geometry::wall", id: "geometry", index: 0, operation: "VALUE" }],
@@ -287,7 +288,7 @@ test("loadWithImports rejects a cycle rather than looping", async () => {
     const selfImporting = {
         components: {},
         index: {
-            header: { MosaicVersion: "post-alpha" },
+            header: { mosaicVersion: "post-alpha" },
             imports: [{ uri: "loop.tsr" }],
             componentTables: [],
             sections: [],
@@ -411,7 +412,8 @@ async function composeHierarchy(edit?: (document: any) => void) {
 /** A section that adds one component reference to a node. */
 function section(id: string, nodeId: string, component: any) {
     return {
-        header: { id, message: "", dataVersion: "1.0.0", author: "", timestamp: "", application: "" },
+        // Each archive is a tessera of its own, layered over what it imports.
+        header: { id: nameUuid(`test/${id}`), version: nameUuid(`test/${id}/1`), message: "", author: "", timestamp: "", application: "" },
         nodes: [{ id: nodeId, components: [component] }],
     };
 }

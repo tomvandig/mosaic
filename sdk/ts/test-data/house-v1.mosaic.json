@@ -22,7 +22,7 @@
   },
   "index": {
     "header": {
-      "MosaicVersion": "post-alpha"
+      "mosaicVersion": "post-alpha"
     },
     "imports": [],
     "componentTables": [
@@ -40,9 +40,9 @@
     "sections": [
       {
         "header": {
-          "id": "house-v1",
+          "id": "1b635f08-1e46-5b2b-9558-d8e4a797db55",
+          "version": "f4d1c5d1-43a4-5336-af0f-def1fa479569",
           "message": "Initial two walls",
-          "dataVersion": "1.0.0",
           "author": "ada@example.com",
           "timestamp": "2026-01-05T09:00:00Z",
           "application": "mosaic-tests"

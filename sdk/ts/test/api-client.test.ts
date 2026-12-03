@@ -9,7 +9,8 @@ import { serve, type RunningServer } from "../src/api/Server.ts";
 import { MosaicApiClient, ApiError } from "../src/api/MosaicApiClient.ts";
 import { API_ROUTES } from "../src/api/MosaicApiRoutes.ts";
 import { CreateTesseraVersionResponseState, MosaicFileDownloadType, NodeFetchFormat } from "../src/api/MosaicApiTypes.ts";
-import { LoadMosaicFile } from "../src/MosaicFile.ts";
+import { LoadMosaicFile, WriteMosaicFile } from "../src/MosaicFile.ts";
+import { rebaseOnto } from "../src/Versions.ts";
 import { parseGlb } from "../src/gltf/GltfDocument.ts";
 import { CORE_TYPE } from "../src/core/schemas.ts";
 import { GLTF_TYPE } from "../src/gltf/schemas.ts";
@@ -54,6 +55,16 @@ async function stopped(started: { server: RunningServer; dir: string }): Promise
 
 async function archiveBytes(name: string): Promise<Uint8Array> {
     return await packMosaicSource(readExample(name), resolveExampleSchema);
+}
+
+/**
+ * An example archive made into versions of a tessera, as a client does before publishing:
+ * every section a new version of it, one after another, the first made on `onto`.
+ */
+async function versionsOf(example: string, tesseraId: string, onto?: string): Promise<{ bytes: Uint8Array; versions: string[] }> {
+    const file = await LoadMosaicFile(await archiveBytes(example));
+    rebaseOnto(file.index.sections, tesseraId, onto);
+    return { bytes: await WriteMosaicFile(file), versions: file.index.sections.map(section => section.header.version) };
 }
 
 // ---------------------------------------------------------------------------
@@ -146,14 +157,11 @@ test("a tessera goes through its whole life over HTTP", async () => {
         const blob = await client.uploadMosaicBlobUrl({ tesseraId });
         assert.equal(blob.putURL, `${running.server.url}/mosaic-api/upload/${blob.blobId}`);
 
-        const uploaded = await archiveBytes("house-v1");
-        await client.upload({ blobId: blob.blobId, body: uploaded });
+        const { bytes, versions } = await versionsOf("house-v1", tesseraId);
+        await client.upload({ blobId: blob.blobId, body: bytes });
 
-        const versionId = randomUUID();
-        const created = await client.createTesseraVersion({
-            tesseraId,
-            body: { id: versionId, previousTesseraVersionId: "", blobId: blob.blobId },
-        });
+        const versionId = versions.at(-1)!;
+        const created = await client.createTesseraVersion({ tesseraId, body: { blobId: blob.blobId } });
         assert.equal(created.state, CreateTesseraVersionResponseState.Ok);
 
         const version = await client.getTesseraVersion({ tesseraId, versionId });
@@ -190,7 +198,7 @@ test("bytes survive the round trip through the client", async () => {
 
         // And it is still an archive after all that.
         const file = await LoadMosaicFile(downloaded);
-        assert.equal(file.index.sections[0]!.header.id, "box-geometry");
+        assert.equal(file.index.sections[0]!.header.id, readExample("gltf-box").index.sections[0]!.header.id);
     } finally {
         await stopped(running);
     }
@@ -204,22 +212,19 @@ test("a download url the server hands out can be fetched with the same client", 
         const tesseraId = randomUUID();
         await client.createTessera({ body: { id: tesseraId, name: "Terrace" } });
 
-        let previous = "";
         const versions: string[] = [];
+        const all: string[] = [];
 
         for (const example of ["house-v1", "house-v2"]) {
             const blob = await client.uploadMosaicBlobUrl({ tesseraId });
-            await client.upload({ blobId: blob.blobId, body: await archiveBytes(example) });
+            const made = await versionsOf(example, tesseraId, all.at(-1));
+            await client.upload({ blobId: blob.blobId, body: made.bytes });
 
-            const versionId = randomUUID();
-            const created = await client.createTesseraVersion({
-                tesseraId,
-                body: { id: versionId, previousTesseraVersionId: previous, blobId: blob.blobId },
-            });
+            const created = await client.createTesseraVersion({ tesseraId, body: { blobId: blob.blobId } });
             assert.equal(created.state, CreateTesseraVersionResponseState.Ok, JSON.stringify(created));
 
-            versions.push(versionId);
-            previous = versionId;
+            versions.push(made.versions.at(-1)!);
+            all.push(...made.versions);
         }
 
         const asked = await client.tesseraMosaic({
@@ -233,7 +238,7 @@ test("a download url the server hands out can be fetched with the same client", 
         const blobId = asked.blobUrl.split("/").pop()!;
         const file = await LoadMosaicFile(await client.download({ blobId }));
 
-        assert.deepEqual(file.index.sections.map(s => s.header.id), ["house-v1", "house-v1", "house-v2"]);
+        assert.deepEqual(file.index.sections.map(s => s.header.version), all);
     } finally {
         await stopped(running);
     }
@@ -290,13 +295,10 @@ test("a state the API answers with is not an error", async () => {
         const tesseraId = randomUUID();
         await client.createTessera({ body: { id: tesseraId, name: "Terrace" } });
 
-        // Being out of date is an ordinary answer, so it comes back as a value.
-        const answer = await client.createTesseraVersion({
-            tesseraId,
-            body: { id: randomUUID(), previousTesseraVersionId: randomUUID(), blobId: randomUUID() },
-        });
+        // Being refused is an ordinary answer, so it comes back as a value.
+        const answer = await client.createTesseraVersion({ tesseraId, body: { blobId: randomUUID() } });
 
-        assert.equal(answer.state, CreateTesseraVersionResponseState.OutOfDate);
+        assert.equal(answer.state, CreateTesseraVersionResponseState.ValidationError);
         assert.ok(answer.validationErrors.length > 0);
     } finally {
         await stopped(running);
@@ -395,12 +397,11 @@ async function publish(client: MosaicApiClient, example: string) {
     await client.createTessera({ body: { id: tesseraId, name: example } });
 
     const blob = await client.uploadMosaicBlobUrl({ tesseraId });
-    await client.upload({ blobId: blob.blobId, body: await archiveBytes(example) });
+    const { bytes, versions } = await versionsOf(example, tesseraId);
+    await client.upload({ blobId: blob.blobId, body: bytes });
 
-    const versionId = randomUUID();
-    const created = await client.createTesseraVersion({
-        tesseraId, body: { id: versionId, previousTesseraVersionId: "", blobId: blob.blobId },
-    });
+    const versionId = versions.at(-1)!;
+    const created = await client.createTesseraVersion({ tesseraId, body: { blobId: blob.blobId } });
     assert.equal(created.state, CreateTesseraVersionResponseState.Ok, JSON.stringify(created));
 
     return { tesseraId, versionId };

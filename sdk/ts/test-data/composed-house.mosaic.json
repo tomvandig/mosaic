@@ -11,7 +11,7 @@
   },
   "index": {
     "header": {
-      "MosaicVersion": "post-alpha"
+      "mosaicVersion": "post-alpha"
     },
     "imports": [
       {
@@ -28,9 +28,9 @@
     "sections": [
       {
         "header": {
-          "id": "annotations",
+          "id": "2270fcaf-9ffe-5a54-a8b9-269bcf91278b",
+          "version": "08e23bbe-fea6-5d40-9a19-6867ffa5764b",
           "message": "Annotate the imported box",
-          "dataVersion": "1.0.0",
           "author": "ada@example.com",
           "timestamp": "2026-06-01T09:00:00Z",
           "application": "mosaic-tests"

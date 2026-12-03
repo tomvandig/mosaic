@@ -4,6 +4,7 @@ import { collapseNodesByPath } from "./MosaicFileOperations.ts";
 import { hasValue, indexOf } from "./ComponentReference.ts";
 import { CORE_TYPE } from "./core/schemas.ts";
 import { resolveInheritance } from "./composition/Inheritance.ts";
+import { headOf, newVersion } from "./Versions.ts";
 
 const UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
@@ -175,12 +176,15 @@ export function selectNodes(source: MosaicFile, request: SelectionRequest): Sele
         });
     }
 
-    const provenance = source.index.sections.at(-1)?.header;
+    // A selection is the version it was taken from, narrowed: it keeps that version's ids, so
+    // whatever is made on top of it is made on the version it came from.
+    const provenance = headOf(source.index.sections)?.header;
     file.index.sections.push({
         header: {
-            id: provenance?.id ?? "selection",
+            id: provenance?.id ?? newVersion(),
+            version: provenance?.version ?? newVersion(),
+            ...(provenance?.previousVersion ? { previousVersion: provenance.previousVersion } : {}),
             message: `A selection of ${nodes.length} node(s)`,
-            dataVersion: provenance?.dataVersion ?? "1.0.0",
             author: provenance?.author ?? "",
             timestamp: new Date().toISOString(),
             application: "mosaic",

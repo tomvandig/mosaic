@@ -31,23 +31,43 @@ model MosaicNode {
     components?: ComponentReference[];
 }
 
+// Every section is a version of one tessera, and the versions of a tessera form a chain:
+// each names the version it was made on. The chain is what orders a tessera's sections --
+// where two set the same thing, the one further along the chain wins -- and the order they
+// are written in the file is not. Two versions made on the same one are concurrent -- two
+// first versions, both made on nothing, included; the one further from the start of the
+// chain comes later, and between equals the greater version id.
+//
+// A file holds one chain per tessera. It may fork, and it may start on a version the file
+// does not hold, but all of it has to meet: versions of one tessera that start from
+// different places are different branches, and a file holding them is refused.
+//
+// Tesserae have no order between them, and one tessera's history says nothing about
+// another's: two authors changing their tesserae on the same day need not have seen each
+// other's changes, then or ever. Combining tesserae -- by import or by federation -- takes
+// one version of each, the latest unless another is asked for, and lays them over one
+// another: an import lies beneath what imports it, and federation lays them in the order
+// asked for.
 model MosaicProvenanceHeader
 {
-    id: string;             // identifier of the full dataset; name or path
-    message: string;        // user specified description of the change
-    dataVersion: string;    // "1.0.0"
-    author: string;         // who created the dataset, e.g. "John.Doe@mail.com"
-    timestamp: string;      // ISO 8601 datetime e.g. "2025-06-25"
+    id: uuid;                   // the tessera this section is a version of
+    version: uuid;              // this version; never reused for different content
+    previousVersion?: uuid;     // the version of the same tessera this one was made on;
+                                // left out for a tessera's first version
+    message: string;            // user specified description of the change
+    author: string;             // who made this version, e.g. "John.Doe@mail.com"
+    timestamp: string;          // ISO 8601 datetime e.g. "2025-06-25"
     application: string;
 }
 
 model MosaicFileHeader {
-    MosaicVersion: string;
+    mosaicVersion: string;
 }
 
 model ImportNode
 {
-    uri: string;
+    uri: string;                // the tessera imported; the uri may name one version of it,
+                                // and without one the import is its latest version
     integrity?: string;
 }
 

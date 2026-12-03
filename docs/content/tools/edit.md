@@ -56,8 +56,10 @@ from the example again.
 - **A tab opened later catches up.** It asks the open tabs for everything done so far and applies it.
   If every tab is closed, the shared moves are gone; save first.
 - **If two tabs move the same part, the later move wins**, in every tab. "Later" means made after
-  seeing the other one, not by the clock on the wall. Every tab keeps the edit sections in that
-  order, however they arrived, so all tabs end up with the same archive.
+  seeing the other one, not by the clock on the wall: each move is a version of the model, made on
+  the newest version its tab had. Two moves made at the same moment are settled the same way in every
+  tab. Every tab orders the edit sections by that chain, however they arrived, so all tabs end up with
+  the same archive.
 - **The header counts what was edited**, such as `12 edits · 9.8 KB`: the edits made by every
   editor, and the size of all of them as they were sent, added up. Hover over it to see how much
   they take up once they're inside the archive.
@@ -65,8 +67,8 @@ from the example again.
 
 Under the hood, every move travels as a **`.tsr` of one section**: an archive like any other, which
 `mosaic diff`, `mosaic federate` or the viewer could open. The section header says who made it and
-when; its place in the order of edits, a counter that goes up with every edit seen, is in the
-header's `dataVersion`. The rows it sets are in the archive's tables, under the reference ids the
+when, and that it is a new `version` of the model, made on the version named in its
+`previousVersion`: that chain is what puts the edits in order. The rows it sets are in the archive's tables, under the reference ids the
 node already uses, so the edit replaces the node's old transform rather than adding a second one.
 Each editor adds the edit to its archive as one more section. Because an edit is already a Mosaic
 archive, the same edits can later travel through the [HTTP API](/sdk/http-api), each published as a

@@ -32,7 +32,7 @@
   },
   "index": {
     "header": {
-      "MosaicVersion": "post-alpha"
+      "mosaicVersion": "post-alpha"
     },
     "imports": [],
     "componentTables": [
@@ -50,9 +50,9 @@
     "sections": [
       {
         "header": {
-          "id": "house-v1",
+          "id": "1b635f08-1e46-5b2b-9558-d8e4a797db55",
+          "version": "f4d1c5d1-43a4-5336-af0f-def1fa479569",
           "message": "Initial two walls",
-          "dataVersion": "1.0.0",
           "author": "ada@example.com",
           "timestamp": "2026-01-05T09:00:00Z",
           "application": "mosaic-tests"
@@ -87,9 +87,9 @@
       },
       {
         "header": {
-          "id": "house-v2",
+          "id": "e6f520ea-1fc3-5906-8e62-163d33a93814",
+          "version": "8d9e59c6-1416-5d99-a17d-531d794e8d99",
           "message": "Raise the north wall, drop its paint, add an east wall",
-          "dataVersion": "1.0.0",
           "author": "grace@example.com",
           "timestamp": "2026-02-11T14:30:00Z",
           "application": "mosaic-tests"

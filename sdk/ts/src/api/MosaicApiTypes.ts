@@ -15,9 +15,7 @@ export interface CreateTesseraCommand {
 }
 
 export interface CreateTesseraVersionCommand {
-    blobId:                   string;
-    id:                       string;
-    previousTesseraVersionId: string;
+    blobId: string;
 }
 
 export interface CreateTesseraVersionResponse {
@@ -99,10 +97,10 @@ export interface TesseraDetails {
 }
 
 export interface TesseraVersion {
-    previousVersionId: string;
-    provenance:        MosaicProvenanceData;
-    tesseraId:         string;
-    versionId:         string;
+    previousVersionId?: string;
+    provenance:         MosaicProvenanceData;
+    tesseraId:          string;
+    versionId:          string;
 }
 
 export interface TesseraStatus {

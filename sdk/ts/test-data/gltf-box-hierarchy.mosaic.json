@@ -131,7 +131,7 @@
   },
   "index": {
     "header": {
-      "MosaicVersion": "post-alpha"
+      "mosaicVersion": "post-alpha"
     },
     "imports": [],
     "componentTables": [
@@ -169,9 +169,9 @@
     "sections": [
       {
         "header": {
-          "id": "box-geometry",
+          "id": "85b2e7fb-7dae-58bc-bd29-e9900a08d12f",
+          "version": "b0d0907b-7c23-5dd6-b459-0991fe863307",
           "message": "Two walls parented to a group, referenced by node id",
-          "dataVersion": "1.0.0",
           "author": "ada@example.com",
           "timestamp": "2026-04-08T08:45:00Z",
           "application": "mosaic-tests"

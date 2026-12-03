@@ -17,6 +17,10 @@ import { CORE_TYPE } from "../src/core/schemas.ts";
 import { GLTF_TYPE } from "../src/gltf/schemas.ts";
 import { readExample, resolveExampleSchema } from "./fixtures.ts";
 
+/** The tessera a fixture's sections are versions of, as the fixture says. */
+const tesseraOf = (name: string, section = 0) => readExample(name).index.sections[section]!.header.id;
+import { nameUuid } from "../src/Versions.ts";
+
 function tempDir(): string {
     return fs.mkdtempSync(path.join(os.tmpdir(), "mosaic-duckdb-"));
 }
@@ -266,7 +270,7 @@ test("the index tables describe the sections, nodes and references", async () =>
         assert.equal(file!.mosaic_version, "post-alpha");
 
         const [section] = await db.all(`SELECT section_id, author FROM mosaic_section`);
-        assert.equal(section!.section_id, "box-geometry");
+        assert.equal(section!.section_id, tesseraOf("gltf-box"), "the tessera the archive says it is a version of");
         assert.equal(section!.author, "ada@example.com");
 
         const [counts] = await db.all(
@@ -308,7 +312,7 @@ test("an archive larger than one insert batch arrives whole and in order", async
             "test::tick": Array.from({ length: rows }, (_, at) => ({ tick: at, label: `row ${at}` })),
         },
         index: {
-            header: { MosaicVersion: "post-alpha" },
+            header: { mosaicVersion: "post-alpha" },
             imports: [],
             componentTables: [{
                 filename: "test::tick.ndjson",
@@ -322,7 +326,7 @@ test("an archive larger than one insert batch arrives whole and in order", async
             }],
             sections: [{
                 header: {
-                    id: "many", message: "many rows", dataVersion: "1.0.0",
+                    id: nameUuid("test/many"), version: nameUuid("test/many/1"), message: "many rows",
                     author: "", timestamp: "2026-01-01T00:00:00.000Z", application: "test",
                 },
                 nodes: Array.from({ length: rows }, (_, at) => ({
@@ -394,9 +398,9 @@ test("a second archive appends its sections beside the first", async () => {
 
         const sections = await db.all(`SELECT file_id, section_id FROM mosaic_section ORDER BY file_id, ordinal`);
         assert.deepEqual(sections, [
-            { file_id: "house-v1", section_id: "house-v1" },
-            { file_id: "house-v2", section_id: "house-v1" },
-            { file_id: "house-v2", section_id: "house-v2" },
+            { file_id: "house-v1", section_id: tesseraOf("house-v1") },
+            { file_id: "house-v2", section_id: tesseraOf("house-v2", 0) },
+            { file_id: "house-v2", section_id: tesseraOf("house-v2", 1) },
         ]);
 
         // Nothing was overwritten: the walls of both archives are all present.

@@ -40,11 +40,13 @@ model MosaicProvenanceData
   message: string;
 }
 
+// One version of a tessera, which is one section of its archive: the ids are the section
+// header's `id`, `version` and `previousVersion`, and the provenance is the rest of it.
 model TesseraVersion
 {
   tesseraId: uuid;
   versionId: uuid;
-  previousVersionId: uuid;
+  previousVersionId?: uuid;   // left out for a tessera's first version
   provenance: MosaicProvenanceData;
 }
 
@@ -65,10 +67,12 @@ model UpdateTesseraCommand
   name: string;
 }
 
+// The versions come from the archive in the blob: each section it holds that the tessera
+// does not have yet becomes a version. Its sections must all belong to the tessera, and the
+// new ones must continue from the version the tessera is on -- OUT_OF_DATE if they were made
+// on an earlier one.
 model CreateTesseraVersionCommand
 {
-  id: uuid;
-  previousTesseraVersionId: uuid;
   blobId: uuid;
 }
 

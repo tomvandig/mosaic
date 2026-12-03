@@ -7,14 +7,27 @@ A Mosaic dataset is described by an **index file** (`MosaicIndexFile`) with four
 
 | Field | Purpose |
 | --- | --- |
-| `header` | Format version (`MosaicVersion`). |
+| `header` | Format version (`mosaicVersion`). |
 | `imports` | Other Mosaic files pulled in by URI, optionally pinned with an `integrity` hash. |
 | `componentTables` | External component data — an NDJSON or Parquet file plus the schema of its rows. |
 | `sections` | The actual content: provenance plus a list of nodes. |
 
-Each **section** carries a `MosaicProvenanceHeader` — who authored it, when, with which application, and a
-message describing the change — followed by the nodes it contributes. Because sections are a list, a dataset
-is a history of layered edits rather than a single flat snapshot.
+Each **section** is a version of one tessera — one dataset — and carries a `MosaicProvenanceHeader`
+saying so: which tessera (`id`), which version it is (`version`), and the version of the same tessera it
+was made on (`previousVersion`, left out for the first), along with who made it, when, with which
+application, and a message describing the change. The nodes it contributes follow. A dataset is a history
+of layered edits rather than a single flat snapshot.
+
+The versions of a tessera form a **chain**, and the chain decides which section wins where two set the
+same thing: the one further along wins. Where a section sits in the file does not matter — a file whose
+sections are written in any order reads the same. Two versions made on the same one are concurrent, as
+when two people edit at once, and so are two first versions, both made on nothing; the one further from
+the start of the chain comes later, and between equals
+the greater version id, so everyone holding the same versions sees the same thing.
+
+Tesserae have no order between them, and one tessera's history says nothing about another's. Combining
+them, by import or by federation, takes one version of each (the latest, unless an import's `uri` names
+another) and lays an import beneath what imports it.
 
 A **node** has a `uuid` id and a list of component references. Each reference names a component `type`
 and identifies itself within the node with an `id`. Both remaining fields are optional: `index` points
@@ -26,7 +39,7 @@ defaults to `VALUE`:
 - `DELETE` — unset the value
 - `VALUE` — set the value
 
-That three-way operation is what lets a later section modify a node introduced by an earlier one without
+That three-way operation is what lets a later version modify a node introduced by an earlier one without
 restating everything about it. Since `VALUE` is the default, a reference that sets something is written
 without an `operation` at all:
 
@@ -48,13 +61,14 @@ inheritance. The last tab is the whole source document it is packed from.
 
 ```json [index.json]
 {
-  "header": { "MosaicVersion": "post-alpha" },
+  "header": { "mosaicVersion": "post-alpha" },
   "componentTables": [
     { "filename": "core::transform.ndjson", "type": "NDJSON", "schema": { "…": "inlined" } }
   ],
   "sections": [{
     "header": {
-      "id": "typed-boxes",
+      "id": "ddbe357d-3702-5a2d-a020-74ebd2fbde00",
+      "version": "29719b53-5ed7-591b-811a-5f26324cafbe",
       "message": "Four boxes that inherit their shape from a type",
       "author": "ada@example.com",
       "timestamp": "2026-09-02T09:30:00Z"

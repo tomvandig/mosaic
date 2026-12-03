@@ -2,6 +2,7 @@ import { CORE_TYPE, CORE_SCHEMAS, NAME_COMPONENT } from "../core/schemas.ts";
 import { SVG_TYPE, SVG_SCHEMAS } from "./schemas.ts";
 import { Type, type MosaicIndexFile } from "../MosaicIndexFile.ts";
 import type { MosaicSourceDocument } from "../MosaicPack.ts";
+import { newVersion } from "../Versions.ts";
 
 export interface SvgConvertOptions {
     /** What to call the node. The file's own name, normally. */
@@ -43,7 +44,7 @@ export function svgToMosaic(svg: string, options: SvgConvertOptions = {}): SvgCo
             [CORE_TYPE.name]: [NAME_COMPONENT],
         },
         index: {
-            header: { MosaicVersion: "post-alpha" },
+            header: { mosaicVersion: "post-alpha" },
             imports: [],
             componentTables: [
                 {
@@ -59,9 +60,10 @@ export function svgToMosaic(svg: string, options: SvgConvertOptions = {}): SvgCo
             ],
             sections: [{
                 header: {
-                    id: options.provenance?.id ?? name,
+                    id: options.provenance?.id ?? newVersion(),
+                    version: options.provenance?.version ?? newVersion(),
+                    ...(options.provenance?.previousVersion ? { previousVersion: options.provenance.previousVersion } : {}),
                     message: options.provenance?.message ?? `Imported from ${name}`,
-                    dataVersion: options.provenance?.dataVersion ?? "1.0.0",
                     author: options.provenance?.author ?? "",
                     timestamp: options.provenance?.timestamp ?? new Date().toISOString(),
                     application: options.provenance?.application ?? "mosaic pack",

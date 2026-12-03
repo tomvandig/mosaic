@@ -11,7 +11,7 @@
   },
   "index": {
     "header": {
-      "MosaicVersion": "post-alpha"
+      "mosaicVersion": "post-alpha"
     },
     "imports": [
       {
@@ -32,9 +32,9 @@
     "sections": [
       {
         "header": {
-          "id": "porch",
+          "id": "518cb4d4-9d45-5fee-b911-4a5070414050",
+          "version": "ccd433fd-747f-502f-a031-53b8240b0d09",
           "message": "Add a porch to the imported house",
-          "dataVersion": "1.0.0",
           "author": "linus@example.com",
           "timestamp": "2026-03-02T11:15:00Z",
           "application": "mosaic-tests"

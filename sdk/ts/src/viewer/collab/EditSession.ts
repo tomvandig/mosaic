@@ -1,6 +1,7 @@
 import { LoadMosaicFile, MosaicFile, WriteMosaicFile } from "../../MosaicFile.ts";
 import { Operation, Type, type ComponentElement, type NodeElement } from "../../MosaicIndexFile.ts";
 import { operationOf } from "../../ComponentReference.ts";
+import { newVersion, orderSections } from "../../Versions.ts";
 
 /**
  * Several people editing one archive at once.
@@ -14,11 +15,12 @@ import { operationOf } from "../../ComponentReference.ts";
  * and answers a newcomer with what it has seen, which is how someone who joins late catches
  * up. How edits travel is an `EditTransport`'s business; nothing here depends on which.
  *
- * Conflicts are settled by "latest wins", using Mosaic's own rule: a later section wins over
- * an earlier one. Edits are ordered by a logical clock, kept in the section header's
- * `dataVersion`, then by author, then by id; an archive keeps its edit sections in that
- * order however they arrived. So every participant ends up with the same sections in the
- * same order, and the same picture -- late, repeated or out-of-order arrivals included.
+ * Each edit is a version of the archive's tessera, made on the newest version its author
+ * had: so an edit made after seeing another names it, or something after it, and comes
+ * after it. Conflicts are settled by Mosaic's own rule, that the chain decides which of two
+ * sections wins -- further along wins, and of two made at once, the same one everywhere.
+ * The archive puts every edit where its chain says however it arrived, so every participant
+ * ends up with the same picture: late, repeated or out-of-order arrivals included.
  */
 
 /** The `application` an edit's section is written by. */
@@ -50,17 +52,14 @@ export interface EditOp {
 
 /** One edit: an archive of one section, and what its header says. */
 export interface Edit {
-    /** The section's id; unique, so an edit that arrives twice is added once. */
+    /** The version it is: unique, so an edit that arrives twice is added once. */
     id: string;
+    /** The tessera it is a version of: the archive being edited. */
+    tessera: string;
+    /** The version it was made on: the newest its author had. */
+    previousVersion?: string;
     /** Who made it: the section's author. */
     author: string;
-    /**
-     * Its place in the order of edits, kept in the section's `dataVersion`. A Lamport clock:
-     * one more than the highest the author had seen when making it, so an edit made after
-     * seeing another always sorts after it. A transport with an order of its own, such as a
-     * server's version sequence, can stand in for it.
-     */
-    clock: number;
     time: string;
     message: string;
     /** The archive. */
@@ -91,23 +90,13 @@ export interface EditTransport {
     leave(): void;
 }
 
-type Ordered = Pick<Edit, "clock" | "author" | "id">;
-
-/** Sorts edits oldest first: by clock, then author, then id. */
-export function byOrder(a: Ordered, b: Ordered): number {
-    if (a.clock !== b.clock) return a.clock - b.clock;
-    if (a.author !== b.author) return a.author < b.author ? -1 : 1;
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-}
-
-/** What an edit section's header says about its place in the order, if it is one. */
-export function orderOf(header: { application: string; author: string; dataVersion: string; id: string }): Ordered | undefined {
-    if (header.application !== EDIT_APPLICATION || !/^\d+$/.test(header.dataVersion)) return undefined;
-    return { clock: Number(header.dataVersion), author: header.author, id: header.id };
-}
-
 /** What an archive builder needs to know about the archive being edited. */
 export interface EditContext {
+    /**
+     * The newest version of the archive a node is edited in, and its tessera: what an edit
+     * to the node is made on. Nothing for an archive with no versions yet.
+     */
+    headOf(node: string): { tessera: string; version: string } | undefined;
     /**
      * The reference id the node already gives this component, so the edit replaces it
      * rather than sitting beside it.
@@ -119,7 +108,7 @@ export interface EditContext {
 
 /** Writes an edit as an archive: one section, its header, and one row per op. */
 export function editFile(
-    about: { id: string; author: string; clock: number; time: string; message: string },
+    about: { id: string; tessera: string; previousVersion?: string; author: string; time: string; message: string },
     ops: EditOp[],
     context: EditContext,
 ): MosaicFile {
@@ -157,10 +146,11 @@ export function editFile(
 
     file.AddSection({
         header: {
-            id: about.id,
+            id: about.tessera,
+            version: about.id,
+            ...(about.previousVersion !== undefined ? { previousVersion: about.previousVersion } : {}),
             application: EDIT_APPLICATION,
             author: about.author,
-            dataVersion: String(about.clock),
             timestamp: about.time,
             message: about.message,
         },
@@ -174,21 +164,34 @@ export async function readEdit(bytes: Uint8Array): Promise<Edit> {
     const file = await LoadMosaicFile(bytes);
     const [section, ...more] = file.index.sections;
     if (!section || more.length > 0) throw new Error("an edit is an archive of exactly one section");
-    const order = orderOf(section.header);
-    if (!order) throw new Error(`not an edit: written by "${section.header.application}" without a clock`);
-    return { ...order, time: section.header.timestamp, message: section.header.message, file, bytes };
+    const { header } = section;
+    return {
+        id: header.version,
+        tessera: header.id,
+        ...(header.previousVersion !== undefined ? { previousVersion: header.previousVersion } : {}),
+        author: header.author,
+        time: header.timestamp,
+        message: header.message,
+        file,
+        bytes,
+    };
 }
 
 /** The ops an edit carries, read back out of its section. */
 export function opsOf(edit: Edit): EditOp[] {
+    return opsIn(edit.file);
+}
+
+/** The ops an edit's archive carries: what `opsOf` reads, from the archive alone. */
+export function opsIn(file: MosaicFile): EditOp[] {
     const ops: EditOp[] = [];
-    for (const node of edit.file.index.sections[0]?.nodes ?? []) {
+    for (const node of file.index.sections[0]?.nodes ?? []) {
         for (const ref of node.components ?? []) {
             if (operationOf(ref) === Operation.Delete) {
                 ops.push({ node: node.id, type: ref.type, value: undefined, ref: ref.id, delete: true });
                 continue;
             }
-            const row = ref.index === undefined ? undefined : edit.file.serializedComponents.get(ref.type)?.[ref.index];
+            const row = ref.index === undefined ? undefined : file.serializedComponents.get(ref.type)?.[ref.index];
             if (row !== undefined) ops.push({ node: node.id, type: ref.type, value: JSON.parse(row) });
         }
     }
@@ -216,9 +219,8 @@ export class EditSession {
     private readonly transport: EditTransport;
     private readonly context: EditContext;
     private readonly applyEdit: EditSessionOptions["apply"];
-    /** Every edit seen, by id. */
+    /** Every edit seen, by version. */
     private readonly log = new Map<string, Edit>();
-    private clock = 0;
     /** Edits are read one at a time, in the order they came, since reading is async. */
     private queue: Promise<unknown> = Promise.resolve();
 
@@ -245,17 +247,26 @@ export class EditSession {
         return caught;
     }
 
-    /** Every edit seen so far, oldest first. */
+    /** Every edit seen so far, oldest first: in the order of their chain. */
     edits(): Edit[] {
-        return [...this.log.values()].sort(byOrder);
+        const placed = [...this.log.values()].map(edit => ({
+            edit,
+            header: { id: edit.tessera, version: edit.id, previousVersion: edit.previousVersion },
+        }));
+        return orderSections(placed).map(entry => entry.edit);
     }
 
-    /** Makes an edit here: writes it as an archive, adds it, and sends it to everyone else. */
+    /**
+     * Makes an edit here: writes it as an archive, adds it, and sends it to everyone else.
+     * It is made on the archive's newest version, so it comes after every edit seen so far.
+     */
     async make(ops: EditOp[], message = ""): Promise<Edit> {
+        const head = ops[0] ? this.context.headOf(ops[0].node) : undefined;
         const about = {
-            id: crypto.randomUUID(),
+            id: newVersion(),
+            tessera: head?.tessera ?? newVersion(),
+            ...(head ? { previousVersion: head.version } : {}),
             author: this.author,
-            clock: ++this.clock,
             time: new Date().toISOString(),
             message,
         };
@@ -271,7 +282,6 @@ export class EditSession {
         return this.serially(async () => {
             const edit = await readEdit(bytes);
             if (this.log.has(edit.id)) return false;
-            this.clock = Math.max(this.clock, edit.clock);
             this.take(edit, edit.author !== this.author);
             return true;
         });

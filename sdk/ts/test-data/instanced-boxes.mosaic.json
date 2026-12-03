@@ -118,7 +118,7 @@
   },
   "index": {
     "header": {
-      "MosaicVersion": "post-alpha"
+      "mosaicVersion": "post-alpha"
     },
     "imports": [],
     "componentTables": [
@@ -156,9 +156,9 @@
     "sections": [
       {
         "header": {
-          "id": "instanced-boxes",
+          "id": "c3c78684-11f6-5706-9819-ef4321b7e205",
+          "version": "712ce1b8-b5a5-5f8b-96a3-017c3de73c5a",
           "message": "One box mesh, placed four times",
-          "dataVersion": "1.0.0",
           "author": "ada@example.com",
           "timestamp": "2026-09-01T10:00:00Z",
           "application": "mosaic-tests"

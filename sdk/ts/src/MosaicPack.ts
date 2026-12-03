@@ -1,5 +1,6 @@
 import { MosaicFile, WriteMosaicFile } from "./MosaicFile.ts";
-import { Convert, type MosaicIndexFile } from "./MosaicIndexFile.ts";
+import type { MosaicIndexFile } from "./MosaicIndexFile.ts";
+import { readIndex } from "./Versions.ts";
 
 /**
  * The authoring form of a Mosaic dataset: one JSON document holding the index plus the
@@ -50,9 +51,9 @@ export function buildMosaicFile(document: MosaicSourceDocument, resolveSchema: S
 
     const file = new MosaicFile();
 
-    // Round-trip through Convert so a malformed index is rejected up front, where the
+    // Round-trip through readIndex so a malformed index is rejected up front, where the
     // error can name the offending field, instead of producing a broken archive.
-    file.index = Convert.toMosaicIndexFile(JSON.stringify(document.index));
+    file.index = readIndex(JSON.stringify(document.index));
 
     for (const table of file.index.componentTables) {
         if (typeof table.schema === "string") {

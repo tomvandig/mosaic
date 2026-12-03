@@ -59,7 +59,7 @@ test("a packed example round trips to the rows it declared", async () => {
 test("rows already written as serialized lines are kept as they are", () => {
     const document: MosaicSourceDocument = {
         components: { [WALL]: ['{"name":"Raw wall","height":2}'] },
-        index: { header: { MosaicVersion: "post-alpha" }, imports: [], componentTables: [], sections: [] },
+        index: { header: { mosaicVersion: "post-alpha" }, imports: [], componentTables: [], sections: [] },
     };
 
     assert.equal(buildMosaicFile(document).readRawComponent(WALL, 0), '{"name":"Raw wall","height":2}');
@@ -68,7 +68,7 @@ test("rows already written as serialized lines are kept as they are", () => {
 test("a malformed component row is rejected with its location", () => {
     const document: MosaicSourceDocument = {
         components: { [WALL]: ['{"name": broken}'] },
-        index: { header: { MosaicVersion: "post-alpha" }, imports: [], componentTables: [], sections: [] },
+        index: { header: { mosaicVersion: "post-alpha" }, imports: [], componentTables: [], sections: [] },
     };
 
     assert.throws(
@@ -97,7 +97,7 @@ test("packing a file on disk writes a .tsr beside it", async () => {
     assert.equal(fs.statSync(result.outputPath).size, result.byteLength);
 
     const reloaded = await LoadMosaicFile(fs.readFileSync(result.outputPath));
-    assert.equal(reloaded.index.sections[0].header.id, "house-v1");
+    assert.equal(reloaded.index.sections[0].header.id, readExample("house-v1").index.sections[0]!.header.id);
     assert.equal(typeof reloaded.index.componentTables[0].schema, "object");
 });
 

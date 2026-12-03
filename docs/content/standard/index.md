@@ -21,7 +21,7 @@ The arrows only go one way. The standard does not know the SDK exists. The SDK's
 function in the SDK that you can also call from your own code.
 
 ::: warning Pre-1.0
-All three layers are still moving, the standard included. Its version string (`MosaicVersion`) is
+All three layers are still moving, the standard included. Its version string (`mosaicVersion`) is
 currently `"post-alpha"`.
 :::
 

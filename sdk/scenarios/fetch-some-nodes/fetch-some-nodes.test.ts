@@ -5,8 +5,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import { CreateTesseraVersionResponseState, NodeFetchFormat, type MosaicApiClient } from "mosaic-ts/api";
-import { LoadMosaicFile, packMosaicSource, parseGlb, Type, type MosaicSourceDocument } from "mosaic-ts";
+import { LoadMosaicFile, WriteMosaicFile, packMosaicSource, parseGlb, rebaseOnto, Type, type MosaicSourceDocument } from "mosaic-ts";
 import { runScenario, type World } from "../support/scenario.ts";
+
+/** The tessera the terrace is a version of, and the version it is. */
+const TERRACE = "7e7e7e7e-0000-4000-8000-000000000002";
+const FIRST = "7e7e7e7e-0000-4000-8000-0000000000f2";
 
 const FRONT = "55555555-5555-4555-8555-555555555555";
 const SIDE = "66666666-6666-4666-8666-666666666666";
@@ -48,7 +52,7 @@ function terraceDocument(): MosaicSourceDocument {
             [TRANSFORM]: [{ translation: [-1, 0, 0] }, { translation: [1, 0, 0] }, { translation: [0, 0, 0] }],
         },
         index: {
-            header: { MosaicVersion: "post-alpha" },
+            header: { mosaicVersion: "post-alpha" },
             imports: [],
             componentTables: [
                 { filename: `${WALL}.ndjson`, type: Type.Ndjson, schema: wallSchema },
@@ -56,9 +60,9 @@ function terraceDocument(): MosaicSourceDocument {
             ],
             sections: [{
                 header: {
-                    id: "terrace",
+                    id: TERRACE,
+                    version: FIRST,
                     message: "Two walls under a parent",
-                    dataVersion: "1.0.0",
                     author: "ada@example.com",
                     timestamp: "2026-09-04T09:00:00Z",
                     application: "mosaic-scenarios",
@@ -101,16 +105,14 @@ async function publishedTerrace(world: World) {
     const bytes = await packMosaicSource(terraceDocument());
     world.write("terrace.tsr", bytes);
 
-    const tesseraId = randomUUID();
+    const tesseraId = TERRACE;
     await client.createTessera({ body: { id: tesseraId, name: "Terrace" } });
 
     const blob = await client.uploadMosaicBlobUrl({ tesseraId });
     await client.upload({ blobId: blob.blobId, body: bytes });
 
-    const versionId = randomUUID();
-    const created = await client.createTesseraVersion({
-        tesseraId, body: { id: versionId, previousTesseraVersionId: "", blobId: blob.blobId },
-    });
+    const versionId = FIRST;
+    const created = await client.createTesseraVersion({ tesseraId, body: { blobId: blob.blobId } });
     assert.equal(created.state, CreateTesseraVersionResponseState.Ok, JSON.stringify(created));
 
     return { client, tesseraId, versionId };
@@ -173,16 +175,14 @@ test("the same node comes back as an archive I can keep", async () => {
             }
         }
 
-        // And I can publish it again as the first version of another tessera
+        // And made into the first version of another tessera, it can be published there
         const other = randomUUID();
         await client.createTessera({ body: { id: other, name: "Just the front wall" } });
         const blob = await client.uploadMosaicBlobUrl({ tesseraId: other });
-        await client.upload({ blobId: blob.blobId, body: bytes });
+        rebaseOnto(file.index.sections, other, undefined);
+        await client.upload({ blobId: blob.blobId, body: await WriteMosaicFile(file) });
 
-        const created = await client.createTesseraVersion({
-            tesseraId: other,
-            body: { id: randomUUID(), previousTesseraVersionId: "", blobId: blob.blobId },
-        });
+        const created = await client.createTesseraVersion({ tesseraId: other, body: { blobId: blob.blobId } });
         assert.equal(created.state, CreateTesseraVersionResponseState.Ok, JSON.stringify(created));
     });
 });

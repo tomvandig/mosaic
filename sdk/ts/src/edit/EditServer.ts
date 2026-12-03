@@ -2,7 +2,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { LoadMosaicFile, MosaicFile, WriteMosaicFile } from "../MosaicFile.ts";
-import { Convert } from "../MosaicIndexFile.ts";
+import { readIndex } from "../Versions.ts";
 import { packMosaicSource } from "../MosaicPack.ts";
 import { MOSAIC_ARCHIVE_EXTENSION } from "../MosaicPackFs.ts";
 import { convertGltfFile } from "../gltf/GltfConvertFs.ts";
@@ -49,7 +49,7 @@ function fileFrom(files: Record<string, string>): MosaicFile {
     if (index === undefined) throw new Error("an archive needs an index.json");
 
     const file = new MosaicFile();
-    file.index = Convert.toMosaicIndexFile(index);
+    file.index = readIndex(index);
     for (const [name, text] of Object.entries(files)) {
         if (name.endsWith(".ndjson")) file.serializedComponents.set(name.replace(/\.ndjson$/, ""), text.split("\n"));
     }

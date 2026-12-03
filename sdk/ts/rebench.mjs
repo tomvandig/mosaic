@@ -11,6 +11,10 @@ const { ApiStore } = await load("api/Store.ts");
 const { LoadMosaicFile } = await load("MosaicFile.ts");
 const { mosaicToGltf } = await load("composition/MosaicToGltf.ts");
 const { writeGlb } = await load("composition/GlbWriter.ts");
+const { headOf } = await load("Versions.ts");
+
+/** The tessera an archive's newest section is a version of. */
+const tesseraOf = async (bytes) => headOf((await LoadMosaicFile(bytes)).index.sections).header.id;
 
 const OUT = "D:/s1/mosaic";
 const seconds = (from) => ((Date.now() - from) / 1000).toFixed(1);
@@ -50,14 +54,16 @@ if (process.argv.includes("--db")) {
             "O-S1-BWK-BIM prefab facade - BIM prefabgevel.tsr",
             "O-S1-CON-Structural engineering - Constructie.tsr",
         ]) {
+            // The archive says which tessera it is a version of, and the tessera takes that id.
+            const bytes = fs.readFileSync(path.join(OUT, archive));
+            const tesseraId = await tesseraOf(bytes);
             const started = Date.now();
-            const tesseraId = randomUUID();
             await store.createTessera({ id: tesseraId, name: archive.replace(/\.tsr$/, "") });
 
             const blobId = randomUUID();
             await store.reserveBlob(blobId, tesseraId);
-            await store.writeBlob(blobId, fs.readFileSync(path.join(OUT, archive)));
-            await store.createVersion(tesseraId, { id: randomUUID(), previousTesseraVersionId: "", blobId });
+            await store.writeBlob(blobId, bytes);
+            await store.createVersion(tesseraId, { blobId });
 
             console.log(`published ${archive.replace(/\.tsr$/, "")} in ${seconds(started)}s`);
         }
@@ -89,13 +95,14 @@ if (process.argv.includes("--db-all")) {
             const started = Date.now();
             const name = archive.replace(/\.tsr$/, "");
 
-            const tesseraId = randomUUID();
+            const bytes = fs.readFileSync(path.join(OUT, archive));
+            const tesseraId = await tesseraOf(bytes);
             await store.createTessera({ id: tesseraId, name });
 
             const blobId = randomUUID();
             await store.reserveBlob(blobId, tesseraId);
-            await store.writeBlob(blobId, fs.readFileSync(path.join(OUT, archive)));
-            await store.createVersion(tesseraId, { id: randomUUID(), previousTesseraVersionId: "", blobId });
+            await store.writeBlob(blobId, bytes);
+            await store.createVersion(tesseraId, { blobId });
 
             const [counted] = await store.all(
                 `SELECT (SELECT count(*) FROM mosaic_node) AS nodes,

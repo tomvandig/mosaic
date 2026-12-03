@@ -36,12 +36,12 @@
         "MosaicFileHeader": {
             "type": "object",
             "properties": {
-                "MosaicVersion": {
+                "mosaicVersion": {
                     "type": "string"
                 }
             },
             "required": [
-                "MosaicVersion"
+                "mosaicVersion"
             ],
             "additionalProperties": false
         },
@@ -112,12 +112,15 @@
             "type": "object",
             "properties": {
                 "id": {
-                    "type": "string"
+                    "$ref": "#/$defs/uuid"
+                },
+                "version": {
+                    "$ref": "#/$defs/uuid"
+                },
+                "previousVersion": {
+                    "$ref": "#/$defs/uuid"
                 },
                 "message": {
-                    "type": "string"
-                },
-                "dataVersion": {
                     "type": "string"
                 },
                 "author": {
@@ -132,8 +135,8 @@
             },
             "required": [
                 "id",
+                "version",
                 "message",
-                "dataVersion",
                 "author",
                 "timestamp",
                 "application"

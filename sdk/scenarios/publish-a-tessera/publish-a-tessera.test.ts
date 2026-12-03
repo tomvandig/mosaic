@@ -8,6 +8,10 @@ import { CreateTesseraVersionResponseState, MosaicFileDownloadType, NodeFetchFor
 import { LoadMosaicFile, packMosaicSource, composeArchiveToGlb, parseGlb, Type, type MosaicSourceDocument } from "mosaic-ts";
 import { runScenario, type World } from "../support/scenario.ts";
 
+/** The tessera the document is a version of, and the version it is. */
+const TERRACE = "7e7e7e7e-0000-4000-8000-000000000001";
+const FIRST = "7e7e7e7e-0000-4000-8000-0000000000f1";
+
 // --- Background ------------------------------------------------------------
 // Given a temporary folder that exists only for this scenario
 // And a Mosaic server running on a free port, keeping its database in that folder
@@ -18,7 +22,7 @@ import { runScenario, type World } from "../support/scenario.ts";
  * Given a source document describing two walls in one section, authored by
  * ada@example.com with the message "Initial two walls".
  */
-function terraceDocument(): MosaicSourceDocument {
+function terraceDocument(version = FIRST): MosaicSourceDocument {
     return {
         description: "Two walls, for the publishing scenario",
         components: {
@@ -28,7 +32,7 @@ function terraceDocument(): MosaicSourceDocument {
             ],
         },
         index: {
-            header: { MosaicVersion: "post-alpha" },
+            header: { mosaicVersion: "post-alpha" },
             imports: [],
             componentTables: [{
                 filename: "acme::geometry::wall.ndjson",
@@ -43,9 +47,9 @@ function terraceDocument(): MosaicSourceDocument {
             }],
             sections: [{
                 header: {
-                    id: "terrace",
+                    id: TERRACE,
+                    version,
                     message: "Initial two walls",
-                    dataVersion: "1.0.0",
                     author: "ada@example.com",
                     timestamp: "2026-09-04T09:00:00Z",
                     application: "mosaic-scenarios",
@@ -72,17 +76,14 @@ async function published(world: World) {
     const archive = await packedArchive(world);
     const client = world.client();
 
-    const tesseraId = randomUUID();
+    const tesseraId = TERRACE;
     await client.createTessera({ body: { id: tesseraId, name: "Terrace" } });
 
     const blob = await client.uploadMosaicBlobUrl({ tesseraId });
     await client.upload({ blobId: blob.blobId, body: archive.bytes });
 
-    const versionId = randomUUID();
-    const created = await client.createTesseraVersion({
-        tesseraId,
-        body: { id: versionId, previousTesseraVersionId: "", blobId: blob.blobId },
-    });
+    const versionId = FIRST;
+    const created = await client.createTesseraVersion({ tesseraId, body: { blobId: blob.blobId } });
 
     return { archive, client, tesseraId, versionId, created };
 }
@@ -95,8 +96,8 @@ test("a first version is published and read back unchanged", async () => {
         const client = world.client();
         const archive = await packedArchive(world);
 
-        // When I create a tessera named "Terrace"
-        const tesseraId = randomUUID();
+        // When I create a tessera named "Terrace", with the id the document gives it
+        const tesseraId = TERRACE;
         await client.createTessera({ body: { id: tesseraId, name: "Terrace" } });
 
         // Then it is listed with no version yet
@@ -112,12 +113,9 @@ test("a first version is published and read back unchanged", async () => {
         // When I upload the bytes of terrace.tsr to that url
         await client.upload({ blobId: blob.blobId, body: archive.bytes });
 
-        // And I create the first version from that blob, following no previous version
-        const versionId = randomUUID();
-        const created = await client.createTesseraVersion({
-            tesseraId,
-            body: { id: versionId, previousTesseraVersionId: "", blobId: blob.blobId },
-        });
+        // And I create a version from that blob, which says which version it is
+        const versionId = FIRST;
+        const created = await client.createTesseraVersion({ tesseraId, body: { blobId: blob.blobId } });
 
         // Then the version is accepted
         assert.equal(created.state, CreateTesseraVersionResponseState.Ok);
@@ -221,16 +219,13 @@ test("what was published can be composed into a viewable file", async () => {
 test("a version that does not follow the latest one is refused", async () => {
     await runScenario("publish-a-tessera", async world => {
         await world.startServer();
-        const { archive, client, tesseraId, versionId } = await published(world);
+        const { client, tesseraId, versionId } = await published(world);
 
-        // When I try to create another version that also claims to follow no previous version
+        // When I try to publish another first version of the tessera, also made on no previous version
         const blob = await client.uploadMosaicBlobUrl({ tesseraId });
-        await client.upload({ blobId: blob.blobId, body: archive.bytes });
+        await client.upload({ blobId: blob.blobId, body: await packMosaicSource(terraceDocument(randomUUID())) });
 
-        const second = await client.createTesseraVersion({
-            tesseraId,
-            body: { id: randomUUID(), previousTesseraVersionId: "", blobId: blob.blobId },
-        });
+        const second = await client.createTesseraVersion({ tesseraId, body: { blobId: blob.blobId } });
 
         // Then the answer is OUT_OF_DATE rather than an error
         assert.equal(second.state, CreateTesseraVersionResponseState.OutOfDate);

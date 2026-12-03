@@ -1,6 +1,6 @@
 import type { ArchiveSource } from "../ArchiveSource.ts";
 import { CORE_TYPE } from "../../core/schemas.ts";
-import { EditSession, byOrder, opsOf, orderOf, type Edit, type EditOp, type EditTransport } from "../collab/EditSession.ts";
+import { EditSession, opsIn, opsOf, type Edit, type EditOp, type EditTransport } from "../collab/EditSession.ts";
 import type { EditorHandle } from "./editor.ts";
 // @ts-expect-error -- the viewer is plain JavaScript, deliberately.
 import { deleteInPlace, moveInPlace, reload, startEditing } from "./app.js";
@@ -120,14 +120,21 @@ export async function startSharedEditing(options: SharedEditingOptions): Promise
         author: me,
         transport,
         context: {
+            headOf: node => source.headOf(archiveOfNode(node)),
             referenceOf: (node, type) => source.referenceOf(archiveOfNode(node), node, type),
             schemaOf: (node, type) => source.schemaOf(archiveOfNode(node), type),
         },
         apply: (edit, remote) => {
-            const ops = opsOf(edit);
-            const url = ops[0] && archiveFor(ops[0].node);
+            const first = opsOf(edit)[0];
+            const url = first && archiveFor(first.node);
             if (!url) return;
-            source.addEdit(url, edit.file, orderOf, byOrder);
+            showStats();
+
+            // The archive takes an edit once the version it was made on is there: this one
+            // may wait, or let in others that were waiting on it. Whatever went in is shown.
+            const added = source.addEdit(url, edit.file);
+            if (added.length === 0) return;
+            const ops = added.flatMap(opsIn);
             const refreshed = editor.refresh();
             showStats();
 

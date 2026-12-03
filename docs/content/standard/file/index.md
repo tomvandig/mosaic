@@ -45,7 +45,7 @@ name is invalid, not ignored, and code generators produce exact types with no ca
 
 ```ts [mosaic-json-file.tsp]
 model MosaicIndexFile {
-    header: MosaicFileHeader;              // { MosaicVersion: string }
+    header: MosaicFileHeader;              // { mosaicVersion: string }
     "imports": ImportNode[];               // { uri: string; integrity?: string }
     componentTables: ComponentTableReference[];
     sections: MosaicDataSection[];
@@ -54,6 +54,16 @@ model MosaicIndexFile {
 model MosaicDataSection {
     header: MosaicProvenanceHeader;
     nodes: MosaicNode[];
+}
+
+model MosaicProvenanceHeader {
+    id: uuid;                              // the tessera this section is a version of
+    version: uuid;                         // this version
+    previousVersion?: uuid;                // the version it was made on; none for the first
+    message: string;
+    author: string;
+    timestamp: string;                     // ISO 8601
+    application: string;
 }
 
 model MosaicNode {
@@ -73,14 +83,14 @@ enum OperationType { PASS_THROUGH, DELETE, VALUE }
 
 ```json [index.json (minimal)]
 {
-  "header": { "MosaicVersion": "post-alpha" },
+  "header": { "mosaicVersion": "post-alpha" },
   "imports": [],
   "componentTables": [],
   "sections": [{
     "header": {
-      "id": "hello",
+      "id": "0b8f6a3e-4c3a-4f0e-9d1b-2f6a8e9c1d01",
+      "version": "5a1e2c7d-8b3f-4e6a-9c0d-1f2e3a4b5c6d",
       "message": "A single named node",
-      "dataVersion": "1.0.0",
       "author": "ada@example.com",
       "timestamp": "2026-11-08T12:00:00Z",
       "application": "by hand"
@@ -97,11 +107,11 @@ enum OperationType { PASS_THROUGH, DELETE, VALUE }
 
 | Model | Fields | Notes |
 | --- | --- | --- |
-| `MosaicFileHeader` | `MosaicVersion` | Which version of the standard the file follows |
+| `MosaicFileHeader` | `mosaicVersion` | Which version of the standard the file follows |
 | `ImportNode` | `uri`, `integrity?` | Another Mosaic file, optionally pinned by a hash |
 | `ComponentTableReference` | `filename`, `type`, `schema` | One table of component values. `type` is `NDJSON` or `PARQUET`, and `schema` is the JSON Schema of its rows, inlined |
-| `MosaicDataSection` | `header`, `nodes` | One layer of edits |
-| `MosaicProvenanceHeader` | `id`, `message`, `dataVersion`, `author`, `timestamp`, `application` | Who made the layer, when and why. All required |
+| `MosaicDataSection` | `header`, `nodes` | One version: a layer of edits |
+| `MosaicProvenanceHeader` | `id`, `version`, `previousVersion?`, `message`, `author`, `timestamp`, `application` | Which tessera the section is a version of (`id`), which version it is, and the version it was made on; then who made it, when and why. `id`, `version` and `previousVersion` are uuids |
 | `MosaicNode` | `id` (uuid), `components?` | A node is an id and its references |
 | `ComponentReference` | `type`, `id`, `index?`, `operation?` | See [The format](/standard/file/format) |
 
@@ -110,12 +120,27 @@ enum OperationType { PASS_THROUGH, DELETE, VALUE }
 The schemas fix the **shape** of a file. A few rules sit in the description of the format rather than
 in the schema itself:
 
-- **Sections are ordered.** A later section wins over an earlier one, and `operation` says how:
-  `VALUE` sets, `DELETE` unsets, `PASS_THROUGH` leaves the earlier value alone.
+- **Versions are ordered by their chain, not by their place in the file.** Each section names the
+  version of its tessera it was made on, and a version further along the chain wins over an earlier
+  one; `operation` says how: `VALUE` sets, `DELETE` unsets, `PASS_THROUGH` leaves the earlier value
+  alone. Two versions made on the same one are concurrent, and so are two first versions, both made
+  on nothing: the one further from the start of the chain comes later, and between equals the
+  greater version id. The order sections are written in decides nothing within a tessera.
+- **A file holds one chain per tessera.** The chain may fork, and it may start on a version the file
+  does not hold, as an edit sent on its own does. But all of it has to meet. Versions of one tessera
+  that start from different places are different branches, and laying them over one another shows
+  nothing that ever existed, so a reader refuses such a file rather than choosing for you.
+- **A version is never reused.** A `version` id names one exact content; changing a section makes it
+  a new version.
 - **`index: -1` means no value.** The reference's `id` is the whole of what it says. This is how
   [value-less components](/standard/core-components#value-less-components) work.
-- **Imports layer underneath.** An imported file's sections count as older than the importing
-  file's own.
+- **Tesserae have no order between them.** One tessera's history says nothing about another's: two
+  authors changing their tesserae on the same day need not have seen each other's changes, then or
+  ever. Combining tesserae, by import or by federation, takes one version of each and lays them over
+  one another: an import lies beneath what imports it, and federation lays them in the order asked
+  for.
+- **An import is the latest version, unless its uri names one.** The `uri` of an import may name a
+  version of the tessera it points at; without one, the import is whatever is latest.
 
 Some things are **not standardised yet** and are defined only by what the reference implementation
 does:

@@ -744,17 +744,9 @@
       "CreateTesseraVersionCommand": {
         "type": "object",
         "required": [
-          "id",
-          "previousTesseraVersionId",
           "blobId"
         ],
         "properties": {
-          "id": {
-            "$ref": "#/components/schemas/uuid"
-          },
-          "previousTesseraVersionId": {
-            "$ref": "#/components/schemas/uuid"
-          },
           "blobId": {
             "$ref": "#/components/schemas/uuid"
           }
@@ -949,7 +941,6 @@
         "required": [
           "tesseraId",
           "versionId",
-          "previousVersionId",
           "provenance"
         ],
         "properties": {

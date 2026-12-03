@@ -6,6 +6,7 @@ import { Operation, Type, type ComponentElement } from "../src/MosaicIndexFile.t
 import { packMosaicSource } from "../src/MosaicPack.ts";
 import { componentsOf, loadExample, resolve } from "./fixtures.ts";
 import { indexOf, operationOf } from "../src/ComponentReference.ts";
+import { nameUuid } from "../src/Versions.ts";
 
 const WALL = "acme::geometry::wall";
 const NORTH = "11111111-1111-4111-8111-111111111111";
@@ -78,8 +79,9 @@ test("federating with history keeps every section from both files", async () => 
 
     const merged = federate(v1, v2, true);
 
-    assert.deepEqual(merged.index.sections.map(s => s.header.id), ["house-v1", "house-v1", "house-v2"]);
-    assert.equal(merged.index.header.MosaicVersion, v2.index.header.MosaicVersion);
+    assert.deepEqual(merged.index.sections.map(s => s.header.id),
+        [...v1.index.sections, ...v2.index.sections].map(s => s.header.id));
+    assert.equal(merged.index.header.mosaicVersion, v2.index.header.mosaicVersion);
     for (const filename of [`${WALL}.ndjson`, "acme::material::paint.ndjson"]) {
         assert.ok(merged.index.componentTables.some(t => t.filename === filename), `missing table ${filename}`);
     }
@@ -134,9 +136,12 @@ test("federating without history preserves what a reader sees", async () => {
  * components without going through an example.
  */
 async function layered(first: string[], later: ComponentElement[]): Promise<MosaicFile> {
+    // One tessera, two versions: `later` made on `first`.
     const section = (id: string, components: ComponentElement[]) => ({
         header: {
-            id, message: id, dataVersion: "1.0.0",
+            id: nameUuid("test/layered"), version: nameUuid(`test/layered/${id}`),
+            ...(id === "later" ? { previousVersion: nameUuid("test/layered/first") } : {}),
+            message: id,
             author: "", timestamp: "2026-01-01T00:00:00.000Z", application: "test",
         },
         nodes: [{ id: "node", components }],
@@ -145,7 +150,7 @@ async function layered(first: string[], later: ComponentElement[]): Promise<Mosa
     return await LoadMosaicFile(await packMosaicSource({
         components: { [MARK]: first.map(name => ({ name })) },
         index: {
-            header: { MosaicVersion: "post-alpha" },
+            header: { mosaicVersion: "post-alpha" },
             imports: [],
             componentTables: [{
                 filename: `${MARK}.ndjson`,

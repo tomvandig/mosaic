@@ -128,7 +128,7 @@
   },
   "index": {
     "header": {
-      "MosaicVersion": "post-alpha"
+      "mosaicVersion": "post-alpha"
     },
     "imports": [],
     "componentTables": [
@@ -171,9 +171,9 @@
     "sections": [
       {
         "header": {
-          "id": "typed-boxes",
+          "id": "ddbe357d-3702-5a2d-a020-74ebd2fbde00",
+          "version": "29719b53-5ed7-591b-811a-5f26324cafbe",
           "message": "Four boxes that inherit their shape from a type",
-          "dataVersion": "1.0.0",
           "author": "ada@example.com",
           "timestamp": "2026-09-02T09:30:00Z",
           "application": "mosaic-tests"

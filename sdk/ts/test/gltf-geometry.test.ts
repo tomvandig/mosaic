@@ -6,6 +6,7 @@ import { collapseNodesByPath } from "../src/MosaicFileOperations.ts";
 import { packMosaicSource } from "../src/MosaicPack.ts";
 import { Operation } from "../src/MosaicIndexFile.ts";
 import { readExample, resolveExampleSchema, resolve, follow, componentsOf, decodeBuffer, type Row } from "./fixtures.ts";
+import { nameUuid } from "../src/Versions.ts";
 
 // The glTF-derived component schemas mirror the glTF 2.0 schemas, except that every glTF
 // id is the id of the Mosaic node carrying the referenced component. A reference therefore
@@ -190,7 +191,10 @@ test("editing a referenced component leaves the references pointing at it", asyn
 
     document.index.sections.push({
         header: {
-            id: "recompute-bounds", message: "Recompute the position accessor", dataVersion: "1.0.0",
+            // The next version of the converted tessera, made on the conversion.
+            id: document.index.sections[0]!.header.id, version: nameUuid("recompute-bounds"),
+            previousVersion: document.index.sections[0]!.header.version,
+            message: "Recompute the position accessor",
             author: "grace@example.com", timestamp: "2026-05-19T10:00:00Z", application: "mosaic-tests",
         },
         nodes: [{

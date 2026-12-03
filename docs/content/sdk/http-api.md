@@ -69,15 +69,17 @@ the tables archives are loaded into — so a version's contents are queryable in
 is served from:
 
 ```sql
-SELECT file_id, name FROM "acme::geometry::wall";   -- file_id is "<tesseraId>/<versionId>"
+SELECT file_id, name FROM "acme::geometry::wall";   -- file_id is "<tesseraId>/<newest versionId of the upload>"
 ```
 
 **Nothing is on disk but the database.** Uploaded bytes are a `BLOB` in `api_blob`, not a file, and
 they are the only bytes kept as bytes. `upload-mosaic-blob-url` hands out an id and a `putURL`, the
 client PUTs the archive there, and `POST /versions` reads it *once* — to check it and to unpack it
-into the component tables. A version that does not follow the one the tessera is actually on answers
-`OUT_OF_DATE`, and a blob that is not a readable archive answers `VALIDATION_ERROR` with the reason,
-rather than either being an HTTP error.
+into the component tables. Each of its sections the tessera does not have yet becomes a version; what
+is kept is the newest version's history with the new sections over it, so every version reads from one
+archive, as far as its own section. A version made on anything but the one the tessera is actually on
+answers `OUT_OF_DATE`, and a blob that is not a readable archive answers `VALIDATION_ERROR` with the
+reason, rather than either being an HTTP error.
 
 **After that, every answer is built from the tables.** A version's content lives in
 `mosaic_component_ref` — which node carries which component — and in one table per component type.
@@ -109,9 +111,14 @@ type is a source of components, not a thing to draw beside the thing that is of 
 holds archives as tesserae, and the file name is the link between the two. So a `core::child` that
 leaves one tessera and lands on a node in another resolves like any other reference, and the two
 datasets stay separately versioned things: the imported tessera is read at its latest version, so
-publishing a new bench changes every courtyard that places one, without republishing any of them. The
-imported archive layers *underneath* the one that imports it, as an older section would. An import
-naming something this server does not have is left out and reported rather than failing the request.
+publishing a new bench changes every courtyard that places one, without republishing any of them.
+
+An import can name a tessera by the API's own address instead of a file name, and then it can name a
+version too: `…/tesserae/{tesseraId}/versions/{versionId}` imports that version and stays on it however
+the bench moves on, while `…/tesserae/{tesseraId}` imports the latest. A version the caller asks for
+wins over both, since a tessera is read once per question. The imported archive layers *underneath*
+the one that imports it. An import naming something this server does not have — a tessera, or a
+version of one — is left out and reported rather than failing the request.
 
 **The subset is taken in the database, not by rebuilding the version and filtering it.** The nodes
 asked for, the references they carry and the rows behind those are each queried by name; collapsing —

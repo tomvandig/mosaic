@@ -3,10 +3,17 @@ import { Type, type ComponentElement, type NodeElement, type SectionElement } fr
 import { hasValue } from "../ComponentReference.ts";
 import type { MosaicDatabase } from "./Export.ts";
 import { componentFromRow, quoteIdentifier } from "./SqlTypes.ts";
+import { orderSections } from "../Versions.ts";
 
 export interface ReadOptions {
     /** Read only these archives, by file id. Everything, in insertion order, by default. */
     files?: string[];
+    /**
+     * Read an archive only as far as one of its sections, by its ordinal: the version that
+     * section is, and those before it. The rest of the archive is left out, as if not yet
+     * written. Keyed by file id; an archive not named is read whole.
+     */
+    through?: Record<string, number>;
 }
 
 export interface DatabaseFile {
@@ -61,11 +68,15 @@ export async function readMosaicFile(database: MosaicDatabase, options: ReadOpti
 
     const fileIds = wanted.map(file => file.fileId);
     const scope = `file_id IN (${sqlList(fileIds)})`;
+    /** The sections read: every one, except past where an archive is read through. */
+    const cut = (ordinal: string) => Object.entries(options.through ?? {})
+        .map(([file, last]) => ` AND NOT (file_id = '${file.replace(/'/g, "''")}' AND ${ordinal} > ${Math.trunc(last)})`)
+        .join("");
 
     const result = new MosaicFile();
     const [version] = await database.all(
         `SELECT mosaic_version FROM mosaic_file WHERE ${scope} ORDER BY ordinal LIMIT 1`);
-    result.index.header.MosaicVersion = String(version?.mosaic_version ?? "post-alpha");
+    result.index.header.mosaicVersion = String(version?.mosaic_version ?? "post-alpha");
 
     // --- component rows, laid end to end, remembering where each archive starts ---
     const tables = await database.all(
@@ -111,19 +122,20 @@ export async function readMosaicFile(database: MosaicDatabase, options: ReadOpti
 
     // --- sections, with every reference shifted to the merged tables --------------
     const sections = await database.all(
-        `SELECT s.file_id, s.ordinal, s.section_id, s.message, s.data_version, s.author, s.timestamp, s.application
+        `SELECT s.file_id, s.ordinal, s.section_id, s.message, s.version, s.previous_version,
+                s.author, s.timestamp, s.application
          FROM mosaic_section s
          JOIN mosaic_file f ON f.file_id = s.file_id
-         WHERE s.${scope.replace("file_id", "file_id")}
+         WHERE s.${scope}${cut("s.ordinal").replaceAll("file_id", "s.file_id")}
          ORDER BY f.ordinal, s.ordinal`);
 
     const nodes = await database.all(
-        `SELECT file_id, section_ordinal, node_ordinal, node_id FROM mosaic_node WHERE ${scope}
+        `SELECT file_id, section_ordinal, node_ordinal, node_id FROM mosaic_node WHERE ${scope}${cut("section_ordinal")}
          ORDER BY file_id, section_ordinal, node_ordinal`);
 
     const references = await database.all(
         `SELECT file_id, section_ordinal, node_id, ordinal, type, ref_id, idx, operation
-         FROM mosaic_component_ref WHERE ${scope}
+         FROM mosaic_component_ref WHERE ${scope}${cut("section_ordinal")}
          ORDER BY file_id, section_ordinal, node_id, ordinal`);
 
     const referencesByNode = new Map<string, ComponentElement[]>();
@@ -160,8 +172,10 @@ export async function readMosaicFile(database: MosaicDatabase, options: ReadOpti
         const section: SectionElement = {
             header: {
                 id: String(row.section_id ?? ""),
+                version: String(row.version ?? ""),
+                ...(row.previous_version !== null && row.previous_version !== undefined
+                    ? { previousVersion: String(row.previous_version) } : {}),
                 message: String(row.message ?? ""),
-                dataVersion: String(row.data_version ?? ""),
                 author: String(row.author ?? ""),
                 timestamp: String(row.timestamp ?? ""),
                 application: String(row.application ?? ""),
@@ -171,5 +185,8 @@ export async function readMosaicFile(database: MosaicDatabase, options: ReadOpti
         result.index.sections.push(section);
     }
 
+    // Each archive is in chain order already; read together, the archives keep the order
+    // they were inserted in, which is what puts an import beneath what imports it.
+    result.index.sections = orderSections(result.index.sections);
     return result;
 }

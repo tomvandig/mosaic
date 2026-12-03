@@ -19,7 +19,7 @@ test("an example file survives a write/load round trip", async () => {
 test("loading an example exposes its sections, nodes and component rows", async () => {
     const file = await loadExample("house-v1");
 
-    assert.equal(file.index.header.MosaicVersion, "post-alpha");
+    assert.equal(file.index.header.mosaicVersion, "post-alpha");
     assert.equal(file.index.sections.length, 1);
 
     const section = file.index.sections[0];

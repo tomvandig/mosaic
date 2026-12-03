@@ -7,6 +7,7 @@ import {
 } from './MosaicIndexFile.ts';
 import { MosaicFile } from './MosaicFile.ts';
 import { hasValue, indexOf, operationOf } from './ComponentReference.ts';
+import { headOf, newVersion, orderSections } from './Versions.ts';
 
 // ---------------------------------------------------------------------------
 // Merge: applies newNode onto oldNode in-place (operation-aware)
@@ -128,8 +129,7 @@ export function diffFiles(oldFile: MosaicFile, newFile: MosaicFile, markMissingF
     const oldNodes = collapseNodesByPath(oldFile);
     const newNodes = collapseNodesByPath(newFile);
 
-    const emptyHeader: SectionHeader = { id: '', application: '', author: '', dataVersion: '', timestamp: '', message: '' };
-    const result: SectionElement = { header: emptyHeader, nodes: [] };
+    const result: SectionElement = { header: versionAfter(oldFile, newFile), nodes: [] };
 
     for (const [key, newNode] of newNodes) {
         const oldNode = oldNodes.get(key);
@@ -242,21 +242,31 @@ export function diffArchives(oldFile: MosaicFile, newFile: MosaicFile, options: 
         if (table) result.index.componentTables.push({ ...table });
     }
 
-    const latest = newFile.index.sections.at(-1)?.header;
     result.AddSection({
-        header: {
-            id: latest?.id ?? "",
-            application: "mosaic diff",
-            author: latest?.author ?? "",
-            dataVersion: latest?.dataVersion ?? "",
-            timestamp: new Date().toISOString(),
-            message: "Changes",
-            ...options.header,
-        },
+        header: { ...versionAfter(oldFile, newFile), ...options.header },
         nodes,
     });
 
     return result;
+}
+
+/**
+ * The header of a diff: the next version of the old file's tessera, made on its newest, so
+ * that laid over the old file it comes after everything there. Its author is whoever made
+ * the newest version of the new file.
+ */
+function versionAfter(oldFile: MosaicFile, newFile: MosaicFile): SectionHeader {
+    const base = headOf(oldFile.index.sections)?.header;
+    const latest = headOf(newFile.index.sections)?.header;
+    return {
+        id: base?.id ?? latest?.id ?? newVersion(),
+        version: newVersion(),
+        ...(base ? { previousVersion: base.version } : {}),
+        application: "mosaic diff",
+        author: latest?.author ?? "",
+        timestamp: new Date().toISOString(),
+        message: "Changes",
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -297,7 +307,7 @@ export function federate(oldFile: MosaicFile, newFile: MosaicFile, keepHistory: 
     result.index.componentTables = [...tables.values()];
 
     if (keepHistory) {
-        // Append change to old file, keeping all history
+        // Append change to old file, keeping all history; the chain puts it in order after.
 
         for (const sec of oldFile.index.sections) {
             result.AddSection(sec);
@@ -335,25 +345,29 @@ export function federate(oldFile: MosaicFile, newFile: MosaicFile, keepHistory: 
 
             result.AddSection(newSection);
         }
+        result.index.sections = orderSections(result.index.sections);
     } else {
-        // Collapse: remove historical data that is no longer leading
+        // Collapse: remove historical data that is no longer leading. Both files' sections
+        // are walked in the order that decides between them: the chain, within a tessera.
+        const both = orderSections([
+            ...oldFile.index.sections.map(section => ({ ...section, fromNew: false })),
+            ...newFile.index.sections.map(section => ({ ...section, fromNew: true })),
+        ]);
+        /** Where each version first comes in that order. */
+        const rank = new Map<string, number>();
+        both.forEach((section, place) => { if (!rank.has(section.header.version)) rank.set(section.header.version, place); });
 
         const pathToNodes = new Map<string, NodeLineage[]>();
-
-        for (const sec of oldFile.index.sections) {
+        for (const sec of both) {
             for (const node of sec.nodes) {
                 if (!pathToNodes.has(node.id)) pathToNodes.set(node.id, []);
-                pathToNodes.get(node.id)!.push({ fromNew: false, header: sec.header, node });
-            }
-        }
-        for (const sec of newFile.index.sections) {
-            for (const node of sec.nodes) {
-                if (!pathToNodes.has(node.id)) pathToNodes.set(node.id, []);
-                pathToNodes.get(node.id)!.push({ fromNew: true, header: sec.header, node });
+                pathToNodes.get(node.id)!.push({ fromNew: sec.fromNew, header: sec.header, node });
             }
         }
 
-        const idToSection = new Map<string, SectionElement>();
+        // What survives is kept under the version that wrote it, one section per version --
+        // copies of one version, from an archive and one that extends it, are one section.
+        const versionToSection = new Map<string, SectionElement>();
 
         for (const [, lineages] of pathToNodes) {
             const allComponents: string[] = [];
@@ -381,20 +395,28 @@ export function federate(oldFile: MosaicFile, newFile: MosaicFile, keepHistory: 
                     }
                 }
 
-                if (!idToSection.has(header.id)) {
-                    idToSection.set(header.id, { header, nodes: [] });
+                if (!versionToSection.has(header.version)) {
+                    versionToSection.set(header.version, { header: { ...header }, nodes: [] });
                 }
-                idToSection.get(header.id)!.nodes.push(resultNode);
+                versionToSection.get(header.version)!.nodes.push(resultNode);
             }
         }
 
-        for (const [, sec] of idToSection) {
+        // Collapsing drops the versions nothing is still leading from. The ones left are made
+        // each on the one left before it, tessera by tessera, so the condensed file is still
+        // one chain; the first keeps what it was made on.
+        const survivors = [...versionToSection.values()]
+            .sort((a, b) => rank.get(a.header.version)! - rank.get(b.header.version)!);
+        const lastOf = new Map<string, string>();
+        for (const sec of survivors) {
             sec.nodes = sec.nodes.filter(n =>
                 (n.components?.length ?? 0) > 0
             );
-            if (sec.nodes.length > 0) {
-                result.AddSection(sec);
-            }
+            if (sec.nodes.length === 0) continue;
+            const before = lastOf.get(sec.header.id);
+            if (before !== undefined) sec.header.previousVersion = before;
+            lastOf.set(sec.header.id, sec.header.version);
+            result.AddSection(sec);
         }
 
         // Collapsing can leave a type with no rows at all, its every value superseded.

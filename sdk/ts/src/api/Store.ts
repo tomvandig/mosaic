@@ -1,5 +1,7 @@
 import { MosaicDatabase } from "../duckdb/Export.ts";
-import { LoadMosaicFile, WriteMosaicFile, type MosaicFile } from "../MosaicFile.ts";
+import { LoadMosaicFile, MosaicFile, WriteMosaicFile } from "../MosaicFile.ts";
+import { hasValue, indexOf } from "../ComponentReference.ts";
+import { orderSections } from "../Versions.ts";
 import { federate } from "../MosaicFileOperations.ts";
 import { readMosaicFile } from "../duckdb/Import.ts";
 import { selectNodesFromDatabase } from "../duckdb/SelectFromDatabase.ts";
@@ -33,6 +35,9 @@ const API_SCHEMA = [
         name       VARCHAR,
         created_at TIMESTAMP
     )`,
+    // One row per version, which is one section: `file_id` is the archive in the database
+    // that holds it with everything before it, and `section_ordinal` which section of that
+    // archive it is. A version is read as that archive, through that section.
     `CREATE TABLE IF NOT EXISTS api_tessera_version (
         tessera_id          VARCHAR,
         version_id          VARCHAR,
@@ -44,7 +49,8 @@ const API_SCHEMA = [
         timestamp           VARCHAR,
         application         VARCHAR,
         message             VARCHAR,
-        created_at          TIMESTAMP
+        created_at          TIMESTAMP,
+        section_ordinal     BIGINT
     )`,
     `CREATE TABLE IF NOT EXISTS api_blob (
         blob_id     VARCHAR PRIMARY KEY,
@@ -86,8 +92,10 @@ export interface VersionRef {
 
 /** One archive in a scope, and the version it came from. */
 export interface ScopeEntry extends VersionRef {
-    /** The archive this version became, as it is named in the database. */
+    /** The archive this version is in, as it is named in the database. */
     fileId: string;
+    /** The section of it that is this version; the archive is read through it. */
+    through: number;
     /** The tessera's name, which is also what an import names it by. */
     name: string;
     /** True when nothing asked for it: it is here because something imports it. */
@@ -114,6 +122,22 @@ export function importedTesseraName(uri: string): string {
     const withoutQuery = uri.split(/[?#]/)[0] ?? "";
     const last = withoutQuery.split(/[\\/]/).filter(part => part.length > 0).at(-1) ?? "";
     return decodeURIComponent(last).replace(/\.tsr$/i, "").toLowerCase();
+}
+
+const UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const API_ADDRESS = new RegExp(`(?:^|/)tesserae/(${UUID_PATTERN})(?:/versions/(${UUID_PATTERN}))?(?:/|$)`, "i");
+
+/**
+ * The tessera, and the version of it, an import uri names by the API's own address:
+ * `…/tesserae/{tesseraId}/versions/{versionId}`, on this server or written relative. The
+ * version is left out when the uri stops at the tessera, which imports its latest. Nothing
+ * when the uri is not such an address.
+ */
+export function importedVersion(uri: string): { tesseraId: string; versionId?: string } | undefined {
+    const path = uri.split(/[?#]/)[0] ?? "";
+    const found = API_ADDRESS.exec(path);
+    if (!found) return undefined;
+    return { tesseraId: found[1]!.toLowerCase(), ...(found[2] ? { versionId: found[2].toLowerCase() } : {}) };
 }
 
 /**
@@ -273,136 +297,188 @@ export class ApiStore {
 
     // --- versions -----------------------------------------------------------
 
+    /**
+     * A tessera's versions, oldest first: in the order of their chain, each after the one it
+     * was made on. The server only ever adds a version that continues from the newest, so
+     * this is also the order they were added in.
+     */
     async versionsOf(tesseraId: string): Promise<TesseraVersion[]> {
+        return (await this.versionRows(tesseraId)).map(row => row.version);
+    }
+
+    private async versionRows(tesseraId: string): Promise<Array<{ version: TesseraVersion; fileId: string; through: number }>> {
         const rows = await this.database.all(
-            `SELECT tessera_id, version_id, previous_version_id, author, timestamp, application, message
+            `SELECT tessera_id, version_id, previous_version_id, file_id, section_ordinal,
+                    author, timestamp, application, message
              FROM api_tessera_version WHERE tessera_id = ${literal(tesseraId)} ORDER BY ordinal`);
 
-        return rows.map(row => ({
-            tesseraId: String(row.tessera_id),
-            versionId: String(row.version_id),
-            previousVersionId: row.previous_version_id === null ? "" : String(row.previous_version_id),
-            provenance: {
-                author: String(row.author ?? ""),
-                timestamp: String(row.timestamp ?? ""),
-                application: String(row.application ?? ""),
-                message: String(row.message ?? ""),
+        const entries = rows.map(row => {
+            const previous = row.previous_version_id === null || row.previous_version_id === undefined
+                ? undefined : String(row.previous_version_id);
+            return {
+                version: {
+                    tesseraId: String(row.tessera_id),
+                    versionId: String(row.version_id),
+                    ...(previous ? { previousVersionId: previous } : {}),
+                    provenance: {
+                        author: String(row.author ?? ""),
+                        timestamp: String(row.timestamp ?? ""),
+                        application: String(row.application ?? ""),
+                        message: String(row.message ?? ""),
+                    },
+                } as TesseraVersion,
+                fileId: String(row.file_id ?? ""),
+                through: Number(row.section_ordinal),
+            };
+        });
+
+        // The chain is what orders them; rows are walked from the first version along it.
+        const ordered = orderSections(entries.map(entry => ({
+            entry,
+            header: {
+                id: tesseraId,
+                version: entry.version.versionId,
+                ...(entry.version.previousVersionId ? { previousVersion: entry.version.previousVersionId } : {}),
             },
-        }));
+        })));
+        return ordered.map(placed => placed.entry);
     }
 
     async getVersion(tesseraId: string, versionId: string): Promise<TesseraVersion> {
-        const versions = await this.versionsOf(tesseraId);
-        const version = versions.find(candidate => candidate.versionId === versionId);
-        if (!version) throw new NotFound(`Tessera ${tesseraId} has no version ${versionId}`);
-        return version;
+        return (await this.placeOf(tesseraId, versionId)).version;
     }
 
-    /** The id of the version a new one has to follow, or "" when there is none yet. */
+    /** A version, and where it is: the archive holding it, and its section in that archive. */
+    private async placeOf(tesseraId: string, versionId: string) {
+        const found = (await this.versionRows(tesseraId)).find(row => row.version.versionId === versionId);
+        if (!found) throw new NotFound(`Tessera ${tesseraId} has no version ${versionId}`);
+        return found;
+    }
+
+    /** The id of the version a new one has to be made on, or "" when there is none yet. */
     async latestVersionId(tesseraId: string): Promise<string> {
-        const [row] = await this.database.all(
-            `SELECT version_id FROM api_tessera_version WHERE tessera_id = ${literal(tesseraId)}
-             ORDER BY ordinal DESC LIMIT 1`);
-        return row ? String(row.version_id) : "";
+        return (await this.versionsOf(tesseraId)).at(-1)?.versionId ?? "";
     }
 
     /**
-     * Adds a version, if it follows the one the tessera is actually on and its blob holds a
-     * readable archive. Both checks answer with a state rather than an error, because
-     * being out of date is an ordinary thing for a client to be.
+     * Adds the versions an uploaded archive holds.
+     *
+     * The archive says what they are: every section is a version, and each one the tessera
+     * does not have yet is added. They have to be the tessera's -- every section's `id` is
+     * the tessera id -- and they have to continue from the version the tessera is on, one
+     * after another. Made on an earlier version is OUT_OF_DATE, which is an ordinary thing
+     * for a client to be, and answered as a state rather than an error. An archive holding
+     * nothing new is accepted and changes nothing, so publishing again is harmless.
+     *
+     * The archive the database keeps holds the new versions with everything before them, so
+     * each version can be read from one archive. The uploaded one may hold the history too,
+     * or only what is new.
      */
     async createVersion(tesseraId: string, command: CreateTesseraVersionCommand): Promise<CreateTesseraVersionResponse> {
         const [tessera] = await this.database.all(
             `SELECT tessera_id FROM api_tessera WHERE tessera_id = ${literal(tesseraId)}`);
         if (!tessera) throw new NotFound(`No tessera ${tesseraId}`);
 
-        if (!command?.id || !command?.blobId) {
-            return { state: CreateTesseraVersionResponseState.ValidationError, validationErrors: ["id and blobId are required"] };
+        const invalid = (...validationErrors: string[]): CreateTesseraVersionResponse =>
+            ({ state: CreateTesseraVersionResponseState.ValidationError, validationErrors });
+
+        if (!command?.blobId) return invalid("blobId is required");
+        if (!(await this.hasBlob(command.blobId))) return invalid(`Blob ${command.blobId} has not been uploaded`);
+
+        let file: MosaicFile;
+        try {
+            // The one place an uploaded archive is read: unpacking it into the component
+            // tables is how its content gets into the database at all.
+            file = await LoadMosaicFile(await this.readBlob(command.blobId));
+        } catch (error) {
+            return invalid(`Blob ${command.blobId} is not a readable Mosaic archive: ${messageOf(error)}`);
         }
 
-        const latest = await this.latestVersionId(tesseraId);
-        const claimed = command.previousTesseraVersionId ?? "";
-        if (claimed !== latest) {
-            return {
-                state: CreateTesseraVersionResponseState.OutOfDate,
-                validationErrors: [`The tessera is on version ${latest || "(none)"}, not ${claimed || "(none)"}`],
-            };
+        const sections = file.index.sections;
+        if (sections.length === 0) return invalid("The archive holds no sections, so no versions");
+        const foreign = sections.filter(section => section.header.id !== tesseraId);
+        if (foreign.length > 0) {
+            return invalid(...foreign.map(section =>
+                `Version ${section.header.version} is a version of ${section.header.id}, not of this tessera`));
         }
 
-        const validationErrors: string[] = [];
-        let file: MosaicFile | undefined;
+        const history = await this.versionRows(tesseraId);
+        const known = new Set(history.map(row => row.version.versionId));
+        const head = history.at(-1);
+        const fresh = sections.filter(section => !known.has(section.header.version));
+        if (fresh.length === 0) return { state: CreateTesseraVersionResponseState.Ok, validationErrors: [] };
 
-        if (!(await this.hasBlob(command.blobId))) {
-            validationErrors.push(`Blob ${command.blobId} has not been uploaded`);
-        } else {
-            try {
-                // The one place an uploaded archive is read: unpacking it into the
-                // component tables is how its content gets into the database at all.
-                file = await LoadMosaicFile(await this.readBlob(command.blobId));
-            } catch (error) {
-                validationErrors.push(`Blob ${command.blobId} is not a readable Mosaic archive: ${messageOf(error)}`);
+        // One line, continuing from the newest version.
+        let expected = head?.version.versionId;
+        for (const section of fresh) {
+            const madeOn = section.header.previousVersion;
+            if (madeOn !== expected) {
+                if (section !== fresh[0]) {
+                    return invalid(`The new versions are not one line: ${section.header.version} was made on `
+                        + `${madeOn ?? "nothing"}, not on ${expected}, the version before it`);
+                }
+                if (madeOn === undefined || known.has(madeOn)) {
+                    return {
+                        state: CreateTesseraVersionResponseState.OutOfDate,
+                        validationErrors: [`The tessera is on version ${expected ?? "(none)"}, `
+                            + `but ${section.header.version} was made on ${madeOn ?? "nothing"}`],
+                    };
+                }
+                return invalid(`${section.header.version} was made on ${madeOn}, which this tessera does not have`);
             }
+            expected = section.header.version;
         }
 
-        if (validationErrors.length > 0) {
-            return { state: CreateTesseraVersionResponseState.ValidationError, validationErrors };
+        // What is kept: the newest version's archive through it, with what is new over it.
+        let stored = file;
+        if (head) {
+            const before = await readMosaicFile(this.database, {
+                files: [head.fileId],
+                through: { [head.fileId]: head.through },
+            });
+            const onlyNew = Object.assign(new MosaicFile(), file);
+            onlyNew.index = { ...file.index, sections: fresh };
+            stored = federate(before, onlyNew, true);
         }
 
-        // The provenance of the newest section is the provenance of the version.
-        const header = file!.index.sections.at(-1)?.header;
-        const provenance: MosaicProvenanceData = {
-            author: header?.author ?? "",
-            timestamp: header?.timestamp ?? "",
-            application: header?.application ?? "",
-            message: header?.message ?? "",
-        };
-
-        // The archive goes into the database before the version row, so the row can record
+        // The archive goes into the database before the version rows, so the rows can record
         // what it is called there. Every later read goes through that name, never the blob.
-        const stored = await this.database.insertFile(file!, `${tesseraId}/${command.id}`, `blob:${command.blobId}`);
+        const name = `${tesseraId}/${fresh.at(-1)!.header.version}`;
+        const { fileId } = await this.database.insertFile(stored, name, `blob:${command.blobId}`);
+        const ordinals = new Map(orderSections(stored.index.sections).map((section, at) => [section.header.version, at]));
 
-        await this.insert(
-            `INSERT INTO api_tessera_version
-             SELECT json_extract_string(j, '$.row.tessera_id'), json_extract_string(j, '$.row.version_id'),
-                    json_extract_string(j, '$.row.previous_version_id'), json_extract_string(j, '$.row.blob_id'),
-                    json_extract_string(j, '$.row.file_id'), json_extract(j, '$.row.ordinal')::BIGINT,
-                    json_extract_string(j, '$.row.author'), json_extract_string(j, '$.row.timestamp'),
-                    json_extract_string(j, '$.row.application'), json_extract_string(j, '$.row.message'), now()
-             FROM (SELECT ?::JSON AS j)`,
-            {
-                row: {
-                    tessera_id: tesseraId, version_id: command.id,
-                    previous_version_id: claimed, blob_id: command.blobId,
-                    file_id: stored.fileId,
-                    ordinal: (await this.versionsOf(tesseraId)).length,
-                    ...provenance,
+        for (const [i, section] of fresh.entries()) {
+            await this.insert(
+                `INSERT INTO api_tessera_version
+                     (tessera_id, version_id, previous_version_id, blob_id, file_id, ordinal,
+                      author, timestamp, application, message, created_at, section_ordinal)
+                 SELECT json_extract_string(j, '$.row.tessera_id'), json_extract_string(j, '$.row.version_id'),
+                        json_extract_string(j, '$.row.previous_version_id'), json_extract_string(j, '$.row.blob_id'),
+                        json_extract_string(j, '$.row.file_id'), json_extract(j, '$.row.ordinal')::BIGINT,
+                        json_extract_string(j, '$.row.author'), json_extract_string(j, '$.row.timestamp'),
+                        json_extract_string(j, '$.row.application'), json_extract_string(j, '$.row.message'), now(),
+                        json_extract(j, '$.row.section_ordinal')::BIGINT
+                 FROM (SELECT ?::JSON AS j)`,
+                {
+                    row: {
+                        tessera_id: tesseraId, version_id: section.header.version,
+                        previous_version_id: section.header.previousVersion ?? null,
+                        blob_id: command.blobId, file_id: fileId,
+                        ordinal: history.length + i,
+                        section_ordinal: ordinals.get(section.header.version),
+                        author: section.header.author, timestamp: section.header.timestamp,
+                        application: section.header.application, message: section.header.message,
+                    },
                 },
-            },
-        );
+            );
+        }
 
         return { state: CreateTesseraVersionResponseState.Ok, validationErrors: [] };
     }
 
     /**
-     * The names, in the database, of the archives making up a tessera's history up to and
-     * including one version.
-     */
-    private async archivesUpTo(tesseraId: string, versionId: string): Promise<string[]> {
-        const rows = await this.database.all(
-            `SELECT version_id, file_id FROM api_tessera_version
-             WHERE tessera_id = ${literal(tesseraId)} ORDER BY ordinal`);
-
-        const names: string[] = [];
-        for (const row of rows) {
-            if (row.file_id) names.push(String(row.file_id));
-            if (String(row.version_id) === versionId) return names;
-        }
-
-        throw new NotFound(`Tessera ${tesseraId} has no version ${versionId}`);
-    }
-
-    /**
-     * Reads a version back out of the database.
+     * Reads a version back out of the database: its archive, through its section -- the
+     * version and every one before it.
      *
      * This is the only way anything here reads content. The blob a version was published
      * from is not consulted: blobs exist to carry bytes in and out, they are not storage,
@@ -410,11 +486,12 @@ export class ApiStore {
      * held is in the database, which is what answers.
      */
     private async versionFile(tesseraId: string, versionId: string): Promise<MosaicFile> {
-        await this.getVersion(tesseraId, versionId);
-        const [name] = await this.archivesUpTo(tesseraId, versionId).then(names => names.slice(-1));
-        if (!name) throw new NotFound(`Version ${versionId} of tessera ${tesseraId} is not in the database`);
-
-        return await readMosaicFile(this.database, { files: [name] });
+        const { fileId, through } = await this.placeOf(tesseraId, versionId);
+        if (!fileId) throw new NotFound(`Version ${versionId} of tessera ${tesseraId} is not in the database`);
+        return await readMosaicFile(this.database, {
+            files: [fileId],
+            through: { [fileId]: through },
+        });
     }
 
     /**
@@ -425,23 +502,18 @@ export class ApiStore {
      * byte for byte: an archive is repacked from what it held, not handed back.
      */
     async materialiseDownload(tesseraId: string, versionId: string, type: MosaicFileDownloadType): Promise<string> {
-        const history = await this.archivesUpTo(tesseraId, versionId);
+        const history = await this.versionFile(tesseraId, versionId);
 
         let composed: MosaicFile;
         if (type === MosaicFileDownloadType.JustThisVersion) {
-            composed = await this.versionFile(tesseraId, versionId);
+            // The version alone: its one section, which names the version it was made on.
+            composed = sectionAlone(history, versionId);
         } else if (type === MosaicFileDownloadType.WholeTesseraHistoryIntact) {
-            // Reading the whole history at once lays every section down in order, which is
-            // what keeping the history intact means.
-            composed = await readMosaicFile(this.database, { files: history });
+            // Every version up to this one, each its own section, in the order of the chain.
+            composed = history;
         } else {
-            // Condensed: fold the versions together, dropping what is no longer leading.
-            let folded: MosaicFile | undefined;
-            for (const name of history) {
-                const file = await readMosaicFile(this.database, { files: [name] });
-                folded = folded ? federate(folded, file, false) : file;
-            }
-            composed = folded!;
+            // Condensed: the same history, dropping what is no longer leading.
+            composed = federate(new MosaicFile(), history, false);
         }
 
         const derived = `${tesseraId}-${versionId}-${type}`.replace(/[^A-Za-z0-9-]/g, "_");
@@ -508,9 +580,13 @@ export class ApiStore {
      *
      * An import is a reference to another archive, so a version that imports one is only
      * half a story on its own -- the nodes it points into live over there. Following the
-     * imports here is what lets a selection cross that line. Each import is matched to a
-     * tessera by name; a version of that tessera the caller has already named is the one
-     * used, and otherwise its latest.
+     * imports here is what lets a selection cross that line.
+     *
+     * An import names a tessera either by the API's address for it --
+     * `…/tesserae/{tesseraId}/versions/{versionId}`, or `…/tesserae/{tesseraId}` -- or by a
+     * file name, matched to a tessera's name. The version used is the one the caller asked
+     * for, if it asked for that tessera; otherwise the one the import's uri names; otherwise
+     * the latest. A tessera is in a scope once, so the caller's choice wins where both name one.
      *
      * Imports come out before the archive that imports them, so the importing archive
      * layers over what it imports. A tessera appears once however many times it is
@@ -520,6 +596,7 @@ export class ApiStore {
         const tesserae = await this.listTesserae();
         const byName = new Map(tesserae.map(tessera => [tessera.name.toLowerCase(), tessera]));
         const byId = new Map(tesserae.map(tessera => [tessera.id, tessera]));
+        const byIdIgnoringCase = new Map(tesserae.map(tessera => [tessera.id.toLowerCase(), tessera]));
 
         // A version the caller named wins over the latest, wherever that tessera turns up.
         const pinned = new Map(asked.map(ref => [ref.tesseraId, ref.versionId]));
@@ -533,16 +610,27 @@ export class ApiStore {
             if (placed.has(ref.tesseraId) || visiting.has(ref.tesseraId)) return;
             visiting.add(ref.tesseraId);
 
-            const fileId = await this.archiveOf(ref.tesseraId, ref.versionId);
+            const { fileId, through } = await this.archiveOf(ref.tesseraId, ref.versionId);
 
             for (const uri of await this.importsOf(fileId)) {
-                const target = byName.get(importedTesseraName(uri));
+                const address = importedVersion(uri);
+                const target = address ? byIdIgnoringCase.get(address.tesseraId) : byName.get(importedTesseraName(uri));
                 if (!target) {
                     warnings.push(`import "${uri}" is not published here as a tessera, so it was left out`);
                     continue;
                 }
 
-                const versionId = pinned.get(target.id) ?? target.latestVersion;
+                let versionId = pinned.get(target.id);
+                if (!versionId && address?.versionId) {
+                    const named = (await this.versionsOf(target.id))
+                        .find(version => version.versionId.toLowerCase() === address.versionId);
+                    if (!named) {
+                        warnings.push(`import "${uri}" names a version the tessera "${target.name}" does not have, so it was left out`);
+                        continue;
+                    }
+                    versionId = named.versionId;
+                }
+                versionId ??= target.latestVersion;
                 if (!versionId) {
                     warnings.push(`import "${uri}" names the tessera "${target.name}", which has no versions yet`);
                     continue;
@@ -556,6 +644,7 @@ export class ApiStore {
             entries.push({
                 ...ref,
                 fileId,
+                through,
                 name: byId.get(ref.tesseraId)?.name ?? "",
                 imported: !pinned.has(ref.tesseraId),
             });
@@ -566,12 +655,11 @@ export class ApiStore {
         return { entries, warnings };
     }
 
-    /** The archive a version became, as it is named in the database. */
-    private async archiveOf(tesseraId: string, versionId: string): Promise<string> {
-        await this.getVersion(tesseraId, versionId);
-        const [name] = (await this.archivesUpTo(tesseraId, versionId)).slice(-1);
-        if (!name) throw new NotFound(`Version ${versionId} of tessera ${tesseraId} is not in the database`);
-        return name;
+    /** The archive a version is in, as it is named in the database, and its section there. */
+    private async archiveOf(tesseraId: string, versionId: string): Promise<{ fileId: string; through: number }> {
+        const { fileId, through } = await this.placeOf(tesseraId, versionId);
+        if (!fileId) throw new NotFound(`Version ${versionId} of tessera ${tesseraId} is not in the database`);
+        return { fileId, through };
     }
 
     /** Takes a subset of a version, in the database, imports included. */
@@ -592,7 +680,9 @@ export class ApiStore {
         resolved?: ResolvedScope,
     ): Promise<SelectionResult> {
         const scope = resolved ?? await this.resolveScope(refs);
-        return await selectNodesFromDatabase(this.database, scope.entries.map(entry => entry.fileId), request);
+        return await selectNodesFromDatabase(this.database,
+            scope.entries.map(entry => ({ file: entry.fileId, through: entry.through })),
+            request);
     }
 
     /**
@@ -622,7 +712,11 @@ export class ApiStore {
         const { entries } = resolved ?? await this.resolveScope(refs);
         if (entries.length === 0) return [];
 
-        const everything = `file_id IN (${entries.map(entry => literal(entry.fileId)).join(", ")})`;
+        // Each archive only as far as the version in scope: what comes after it is not there yet.
+        const through = (entry: ScopeEntry, column: string) =>
+            ` AND NOT (file_id = ${literal(entry.fileId)} AND ${column} > ${entry.through})`;
+        const everything = `file_id IN (${entries.map(entry => literal(entry.fileId)).join(", ")})`
+            + entries.map(entry => through(entry, "section_ordinal")).join("");
         const answer: Array<ScopeEntry & { nodes: string[] }> = [];
 
         for (const entry of entries) {
@@ -631,7 +725,7 @@ export class ApiStore {
             const rows = await this.database.all(
                 `SELECT n.node_id, min(n.node_ordinal) AS first_seen
                  FROM mosaic_node n
-                 WHERE n.file_id = ${literal(entry.fileId)}
+                 WHERE n.file_id = ${literal(entry.fileId)}${through(entry, "n.section_ordinal").replace("file_id", "n.file_id")}
                    AND n.node_id NOT IN (
                        SELECT ref_id FROM mosaic_component_ref
                        WHERE ${everything} AND type = 'core::child' AND operation <> 'DELETE')
@@ -673,6 +767,32 @@ export class ApiStore {
     private async insert(sql: string, payload: unknown): Promise<void> {
         await this.database.runWithJsonPayload(sql, payload);
     }
+}
+
+/**
+ * One version on its own: the section that is that version, with the rows it points at and
+ * nothing else, as an archive of one section.
+ */
+function sectionAlone(file: MosaicFile, versionId: string): MosaicFile {
+    const section = file.index.sections.find(candidate => candidate.header.version === versionId);
+    if (!section) throw new NotFound(`Version ${versionId} is not in its archive`);
+
+    const alone = new MosaicFile();
+    alone.index.header = { ...file.index.header };
+    alone.index.imports = file.index.imports.map(entry => ({ ...entry }));
+    alone.AddSection({
+        header: { ...section.header },
+        nodes: section.nodes.map(node => ({
+            id: node.id,
+            components: (node.components ?? []).map(ref => hasValue(ref)
+                ? { ...ref, index: alone.addSerializedComponent(ref.type, file.readRawComponent(ref.type, indexOf(ref))) }
+                : { ...ref }),
+        })),
+    });
+    alone.index.componentTables = file.index.componentTables
+        .filter(table => alone.serializedComponents.has(table.filename.replace(/\.ndjson$/, "")))
+        .map(table => ({ ...table }));
+    return alone;
 }
 
 /** Builds the response for a blob the client is about to upload. */

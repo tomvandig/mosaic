@@ -37,7 +37,7 @@ export async function convertSvgToArchiveFile(
         ...options,
         name,
         source: options.source ?? path.basename(source),
-        provenance: { id: path.basename(source), message: `Imported from ${path.basename(source)}`, ...options.provenance },
+        provenance: { message: `Imported from ${path.basename(source)}`, ...options.provenance },
     });
 
     const target = path.resolve(outputPath ?? archiveOutputPath(source));

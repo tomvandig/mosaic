@@ -2,10 +2,16 @@
 // this is regenerated from it, and every step below names the line it came from.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import { CreateTesseraVersionResponseState, NodeFetchFormat, type MosaicApiClient } from "mosaic-ts/api";
 import { LoadMosaicFile, packMosaicSource, parseGlb, Type, type MosaicSourceDocument } from "mosaic-ts";
 import { runScenario, type World } from "../support/scenario.ts";
+
+/** The tesserae, and their versions: the bench's second is made on its first. */
+const BENCH_TESSERA = "7e7e7e7e-0000-4000-8000-0000000000b0";
+const BENCH_FIRST = "7e7e7e7e-0000-4000-8000-0000000000b1";
+const BENCH_SECOND = "7e7e7e7e-0000-4000-8000-0000000000b2";
+const COURTYARD_TESSERA = "7e7e7e7e-0000-4000-8000-0000000000c0";
+const COURTYARD_FIRST = "7e7e7e7e-0000-4000-8000-0000000000c1";
 
 const BENCH = "11111111-1111-4111-8111-111111111111";
 const SEAT = "22222222-2222-4222-8222-222222222222";
@@ -40,10 +46,10 @@ const TABLES = [
     { filename: `${TRANSFORM}.ndjson`, type: Type.Ndjson, schema: TRANSFORM_SCHEMA },
 ];
 
-function header(id: string, message: string) {
+function header(id: string, version: string, message: string, previousVersion?: string) {
     return {
-        id, message,
-        dataVersion: "1.0.0",
+        id, version, message,
+        ...(previousVersion ? { previousVersion } : {}),
         author: "ada@example.com",
         timestamp: "2026-09-04T09:00:00Z",
         application: "mosaic-scenarios",
@@ -61,11 +67,13 @@ function benchDocument(withArmrest: boolean): MosaicSourceDocument {
             [TRANSFORM]: [{ translation: [0, 0, 0] }, { translation: [0, 0.4, 0] }, { translation: [0.8, 0.4, 0] }],
         },
         index: {
-            header: { MosaicVersion: "post-alpha" },
+            header: { mosaicVersion: "post-alpha" },
             imports: [],
             componentTables: TABLES,
             sections: [{
-                header: header("bench", withArmrest ? "A bench with an armrest" : "A bench"),
+                header: withArmrest
+                    ? header(BENCH_TESSERA, BENCH_SECOND, "A bench with an armrest", BENCH_FIRST)
+                    : header(BENCH_TESSERA, BENCH_FIRST, "A bench"),
                 nodes: [
                     {
                         id: BENCH,
@@ -112,11 +120,11 @@ function courtyardDocument(): MosaicSourceDocument {
             [TRANSFORM]: [{ translation: [0, 0, 0] }, { translation: [-2, 0, 0] }, { translation: [2, 0, 0] }],
         },
         index: {
-            header: { MosaicVersion: "post-alpha" },
+            header: { mosaicVersion: "post-alpha" },
             imports: [{ uri: "bench.tsr" }],
             componentTables: [TABLES[1]!],
             sections: [{
-                header: header("courtyard", "A plaza with two benches"),
+                header: header(COURTYARD_TESSERA, COURTYARD_FIRST, "A plaza with two benches"),
                 nodes: [
                     {
                         id: PLAZA,
@@ -162,17 +170,14 @@ async function publish(
     // The file name is what an import names, so it is written under that name here too.
     world.write(`${name.toLowerCase()}.tsr`, bytes);
 
-    const tesseraId = onto?.tesseraId ?? randomUUID();
+    // The document says which tessera and version it is; a first one creates the tessera.
+    const { id: tesseraId, version: versionId } = document.index.sections.at(-1)!.header;
     if (!onto) await client.createTessera({ body: { id: tesseraId, name } });
 
     const blob = await client.uploadMosaicBlobUrl({ tesseraId });
     await client.upload({ blobId: blob.blobId, body: bytes });
 
-    const versionId = randomUUID();
-    const created = await client.createTesseraVersion({
-        tesseraId,
-        body: { id: versionId, previousTesseraVersionId: onto?.versionId ?? "", blobId: blob.blobId },
-    });
+    const created = await client.createTesseraVersion({ tesseraId, body: { blobId: blob.blobId } });
     assert.equal(created.state, CreateTesseraVersionResponseState.Ok, JSON.stringify(created));
 
     return { tesseraId, versionId };

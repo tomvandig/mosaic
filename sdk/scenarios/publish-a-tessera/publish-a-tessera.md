@@ -12,17 +12,18 @@ path a client takes end to end, so it touches real files on disk and a server re
 ## Scenario: a first version is published and read back unchanged
 
 - **Given** a source document `terrace.mosaic.json` in the folder, describing two walls in one section
-  authored by `ada@example.com` with the message `Initial two walls`
+  authored by `ada@example.com` with the message `Initial two walls` -- the first version of the
+  tessera the document names
 - **And** that document packed into an archive `terrace.tsr` in the same folder
 
-- **When** I create a tessera named `Terrace`
+- **When** I create a tessera named `Terrace`, with the id the document gives it
 - **Then** it is listed with no version yet
 
 - **When** I ask the tessera for an upload url
 - **Then** the url points at this server and names a blob id
 
 - **When** I upload the bytes of `terrace.tsr` to that url
-- **And** I create the first version from that blob, following no previous version
+- **And** I create a version from that blob, which says which version it is
 - **Then** the version is accepted
 - **And** the tessera lists it as the latest version
 - **And** the version carries the provenance the archive was authored with
@@ -63,7 +64,7 @@ published, rather than being the same bytes.
 
 - **Given** a tessera whose first version was published from `terrace.tsr`
 
-- **When** I try to create another version that also claims to follow no previous version
+- **When** I try to publish another first version of the tessera, also made on no previous version
 - **Then** the answer is `OUT_OF_DATE` rather than an error
 - **And** it says which version the tessera is actually on
 - **And** the tessera still lists only the first version

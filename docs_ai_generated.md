@@ -14,14 +14,16 @@ A Mosaic dataset is described by an **index file** (`MosaicIndexFile`) with four
 
 | Field | Purpose |
 | --- | --- |
-| `header` | Format version (`MosaicVersion`). |
+| `header` | Format version (`mosaicVersion`). |
 | `imports` | Other Mosaic files pulled in by URI, optionally pinned with an `integrity` hash. |
 | `componentTables` | External component data — an NDJSON or Parquet file plus the schema of its rows. |
 | `sections` | The actual content: provenance plus a list of nodes. |
 
-Each **section** carries a `MosaicProvenanceHeader` — who authored it, when, with which application, and a
-message describing the change — followed by the nodes it contributes. Because sections are a list, a dataset
-is a history of layered edits rather than a single flat snapshot.
+Each **section** is a version of one tessera and carries a `MosaicProvenanceHeader` saying so — the
+tessera (`id`), the version (`version`) and the version it was made on (`previousVersion`), along with who
+authored it, when, with which application, and a message describing the change — followed by the nodes it
+contributes. The versions of a tessera form a chain, and the chain, not the order sections are written in,
+decides which one wins: a dataset is a history of layered edits rather than a single flat snapshot.
 
 A **node** has a `uuid` id and a list of component references. Each reference names a component `type`
 and identifies itself within the node with an `id`. Both remaining fields are optional: `index` points

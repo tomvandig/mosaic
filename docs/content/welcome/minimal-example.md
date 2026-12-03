@@ -56,16 +56,16 @@ same every time it is rebuilt.
 
 ```json [helmet-plaza.tsr → index.json]
 {
-  "header": { "MosaicVersion": "post-alpha" },
+  "header": { "mosaicVersion": "post-alpha" },
   "imports": [{ "uri": "helmet.tsr" }], // [!code highlight]
   "componentTables": [
     { "filename": "core::transform.ndjson", "type": "NDJSON", "schema": { "…": "inlined" } }
   ],
   "sections": [{
     "header": {
-      "id": "helmet-plaza",
+      "id": "09e9f89c-4edb-53fa-b350-e6f68275cfae",
+      "version": "e1719bb0-be38-5e1c-b884-9b4abbe2a5d8",
       "message": "Five helmets from one imported model",
-      "dataVersion": "1.0.0",
       "author": "ada@example.com",
       "timestamp": "2026-09-01T11:00:00Z",
       "application": "mosaic-tests"
@@ -134,10 +134,10 @@ same every time it is rebuilt.
 
 ```json [helmet.tsr → index.json (excerpt)]
 {
-  "header": { "MosaicVersion": "post-alpha" },
+  "header": { "mosaicVersion": "post-alpha" },
   "imports": [],
   "sections": [{
-    "header": { "id": "DamagedHelmet.glb", "message": "Imported from DamagedHelmet.glb", "…": "…" },
+    "header": { "id": "…", "version": "…", "message": "Imported from DamagedHelmet.glb", "…": "…" },
     "nodes": [
       {
         "id": "d6c1d2ba-9376-4461-8c56-27c496c1d2ba", // [!code highlight]

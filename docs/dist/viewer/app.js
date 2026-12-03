@@ -2550,7 +2550,7 @@ var typeMap = {
     { json: "type", js: "type", typ: r("Type") }
   ], false),
   "MosaicIndexFileHeader": o([
-    { json: "MosaicVersion", js: "MosaicVersion", typ: "" }
+    { json: "mosaicVersion", js: "mosaicVersion", typ: "" }
   ], false),
   "ImportElement": o([
     { json: "integrity", js: "integrity", typ: u(void 0, "") },
@@ -2563,10 +2563,11 @@ var typeMap = {
   "SectionHeader": o([
     { json: "application", js: "application", typ: "" },
     { json: "author", js: "author", typ: "" },
-    { json: "dataVersion", js: "dataVersion", typ: "" },
     { json: "id", js: "id", typ: "" },
     { json: "message", js: "message", typ: "" },
-    { json: "timestamp", js: "timestamp", typ: "" }
+    { json: "previousVersion", js: "previousVersion", typ: u(void 0, "") },
+    { json: "timestamp", js: "timestamp", typ: "" },
+    { json: "version", js: "version", typ: "" }
   ], false),
   "NodeElement": o([
     { json: "components", js: "components", typ: u(void 0, a(r("ComponentElement"))) },
@@ -2589,6 +2590,109 @@ var typeMap = {
   ]
 };
 
+// src/Versions.ts
+function newVersion() {
+  return globalThis.crypto.randomUUID();
+}
+function orderSections(sections) {
+  const places = /* @__PURE__ */ new Map();
+  sections.forEach((section, place) => {
+    const tessera = section.header.id;
+    if (!places.has(tessera)) places.set(tessera, []);
+    places.get(tessera).push(place);
+  });
+  const ordered = sections.slice();
+  for (const held of places.values()) {
+    if (held.length < 2) continue;
+    const { ordered: chained } = arrange(held.map((place) => sections[place]));
+    held.forEach((place, i) => {
+      ordered[place] = chained[i];
+    });
+  }
+  return ordered;
+}
+function checkOneChain(sections) {
+  const byTessera = /* @__PURE__ */ new Map();
+  for (const section of sections) {
+    const tessera = section.header.id;
+    if (!byTessera.has(tessera)) byTessera.set(tessera, []);
+    byTessera.get(tessera).push(section);
+  }
+  for (const [tessera, members] of byTessera) {
+    const { starts, caught } = arrange(members);
+    if (starts.length > 1) {
+      const from = starts.map((on) => on === NOTHING ? "nothing" : `version ${on}`).join(", ");
+      throw new Error(`The versions of tessera ${tessera} are not one chain: they start from ${starts.length} places that never meet (made on ${from}). A file holds one chain of versions per tessera`);
+    }
+    if (caught.length > 0) {
+      throw new Error(`Versions ${caught.join(", ")} of tessera ${tessera} are made on each other in a circle`);
+    }
+  }
+}
+var NOTHING = "";
+function arrange(members) {
+  const copies = /* @__PURE__ */ new Map();
+  for (const member of members) {
+    const version = member.header.version;
+    if (!copies.has(version)) copies.set(version, []);
+    copies.get(version).push(member);
+  }
+  const children = /* @__PURE__ */ new Map();
+  const starts = /* @__PURE__ */ new Map();
+  for (const [version, [first]] of copies) {
+    const previous = first.header.previousVersion;
+    if (previous !== void 0 && previous !== version && copies.has(previous)) {
+      if (!children.has(previous)) children.set(previous, []);
+      children.get(previous).push(version);
+    } else {
+      const on = previous === void 0 || previous === version ? NOTHING : previous;
+      if (!starts.has(on)) starts.set(on, []);
+      starts.get(on).push(version);
+    }
+  }
+  const ordered = [];
+  const placed = /* @__PURE__ */ new Set();
+  for (const start2 of starts.values()) {
+    let level = [...start2];
+    while (level.length > 0) {
+      level.sort(byVersionId);
+      const next = [];
+      for (const version of level) {
+        if (placed.has(version)) continue;
+        placed.add(version);
+        ordered.push(...copies.get(version));
+        next.push(...children.get(version) ?? []);
+      }
+      level = next;
+    }
+  }
+  const caught = [];
+  for (const [version, held] of copies) {
+    if (placed.has(version)) continue;
+    caught.push(version);
+    ordered.push(...held);
+  }
+  return { ordered, starts: [...starts.keys()], caught };
+}
+function byVersionId(a2, b) {
+  const x = a2.toLowerCase();
+  const y = b.toLowerCase();
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+function headOf(ordered, tesseraId) {
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const section = ordered[i];
+    if (tesseraId === void 0 || section.header.id === tesseraId) return section;
+  }
+  return void 0;
+}
+function readIndex(json) {
+  const index = Convert.toMosaicIndexFile(json);
+  checkOneChain(index.sections);
+  index.sections = orderSections(index.sections);
+  return index;
+}
+
 // src/MosaicFile.ts
 async function LoadMosaicFile(bytes) {
   const zip = new import_jszip.default();
@@ -2606,7 +2710,7 @@ async function LoadMosaicFile(bytes) {
   if (!arr) throw new Error(`No index file`);
   const decoder = new TextDecoder("utf-8");
   const str = decoder.decode(arr);
-  mosaicFile.index = Convert.toMosaicIndexFile(str);
+  mosaicFile.index = readIndex(str);
   for (let [filename, bytes2] of files) {
     if (filename.endsWith(".ndjson")) {
       let type = filename.replace(".ndjson", "");
@@ -2636,7 +2740,7 @@ var MosaicFile = class {
     this.serializedComponents = /* @__PURE__ */ new Map();
     this.index = {
       header: {
-        MosaicVersion: "post-alpha"
+        mosaicVersion: "post-alpha"
       },
       sections: [],
       imports: [],
@@ -2792,21 +2896,24 @@ function federate(oldFile, newFile, keepHistory) {
       }
       result.AddSection(newSection);
     }
+    result.index.sections = orderSections(result.index.sections);
   } else {
+    const both = orderSections([
+      ...oldFile.index.sections.map((section) => ({ ...section, fromNew: false })),
+      ...newFile.index.sections.map((section) => ({ ...section, fromNew: true }))
+    ]);
+    const rank = /* @__PURE__ */ new Map();
+    both.forEach((section, place) => {
+      if (!rank.has(section.header.version)) rank.set(section.header.version, place);
+    });
     const pathToNodes = /* @__PURE__ */ new Map();
-    for (const sec of oldFile.index.sections) {
+    for (const sec of both) {
       for (const node of sec.nodes) {
         if (!pathToNodes.has(node.id)) pathToNodes.set(node.id, []);
-        pathToNodes.get(node.id).push({ fromNew: false, header: sec.header, node });
+        pathToNodes.get(node.id).push({ fromNew: sec.fromNew, header: sec.header, node });
       }
     }
-    for (const sec of newFile.index.sections) {
-      for (const node of sec.nodes) {
-        if (!pathToNodes.has(node.id)) pathToNodes.set(node.id, []);
-        pathToNodes.get(node.id).push({ fromNew: true, header: sec.header, node });
-      }
-    }
-    const idToSection = /* @__PURE__ */ new Map();
+    const versionToSection = /* @__PURE__ */ new Map();
     for (const [, lineages] of pathToNodes) {
       const allComponents = [];
       for (let i = lineages.length - 1; i >= 0; i--) {
@@ -2827,19 +2934,23 @@ function federate(oldFile, newFile, keepHistory) {
             allComponents.push(componentRef.id);
           }
         }
-        if (!idToSection.has(header.id)) {
-          idToSection.set(header.id, { header, nodes: [] });
+        if (!versionToSection.has(header.version)) {
+          versionToSection.set(header.version, { header: { ...header }, nodes: [] });
         }
-        idToSection.get(header.id).nodes.push(resultNode);
+        versionToSection.get(header.version).nodes.push(resultNode);
       }
     }
-    for (const [, sec] of idToSection) {
+    const survivors = [...versionToSection.values()].sort((a2, b) => rank.get(a2.header.version) - rank.get(b.header.version));
+    const lastOf = /* @__PURE__ */ new Map();
+    for (const sec of survivors) {
       sec.nodes = sec.nodes.filter(
         (n) => (n.components?.length ?? 0) > 0
       );
-      if (sec.nodes.length > 0) {
-        result.AddSection(sec);
-      }
+      if (sec.nodes.length === 0) continue;
+      const before = lastOf.get(sec.header.id);
+      if (before !== void 0) sec.header.previousVersion = before;
+      lastOf.set(sec.header.id, sec.header.version);
+      result.AddSection(sec);
     }
     result.index.componentTables = result.index.componentTables.filter((table) => result.serializedComponents.has(table.filename.replace(/\.ndjson$/, "")));
   }
@@ -3155,12 +3266,13 @@ function selectNodes(source2, request) {
       schema: table?.schema ?? {}
     });
   }
-  const provenance = source2.index.sections.at(-1)?.header;
+  const provenance = headOf(source2.index.sections)?.header;
   file.index.sections.push({
     header: {
-      id: provenance?.id ?? "selection",
+      id: provenance?.id ?? newVersion(),
+      version: provenance?.version ?? newVersion(),
+      ...provenance?.previousVersion ? { previousVersion: provenance.previousVersion } : {},
       message: `A selection of ${nodes.length} node(s)`,
-      dataVersion: provenance?.dataVersion ?? "1.0.0",
       author: provenance?.author ?? "",
       timestamp: (/* @__PURE__ */ new Date()).toISOString(),
       application: "mosaic"
@@ -4188,6 +4300,8 @@ function versionFrom(graph, top, about) {
 var ArchiveSource = class {
   kind = "archives";
   held = /* @__PURE__ */ new Map();
+  /** Edits made on a version an archive does not have yet, by the archive's url. */
+  waiting = /* @__PURE__ */ new Map();
   constructor(loaded = []) {
     for (const tessera of loaded) this.held.set(tessera.id, tessera);
   }
@@ -4296,7 +4410,7 @@ var ArchiveSource = class {
     const index = files["index.json"];
     if (index === void 0) throw new Error("an archive needs an index.json");
     const edited = new MosaicFile();
-    edited.index = Convert.toMosaicIndexFile(index);
+    edited.index = readIndex(index);
     for (const [name, text] of Object.entries(files)) {
       if (!name.endsWith(".ndjson")) continue;
       edited.serializedComponents.set(name.replace(/\.ndjson$/, ""), text.split("\n"));
@@ -4363,18 +4477,20 @@ var ArchiveSource = class {
     }
     const rows = file.serializedComponents.get(type);
     const referenceId = this.referenceOf(url, nodeId, type);
-    const last = file.index.sections.at(-1);
+    const last = headOf(file.index.sections);
     let section;
     if (last?.header.application === "mosaic edit" && (by === void 0 || last.header.author === by)) {
       section = last;
+      section.header.version = newVersion();
     } else {
       const before = last?.header;
       section = {
         header: {
-          id: before?.id ?? archive.name,
+          id: before?.id ?? newVersion(),
+          version: newVersion(),
+          ...before ? { previousVersion: before.version } : {},
           application: "mosaic edit",
           author: by ?? before?.author ?? "",
-          dataVersion: before?.dataVersion ?? "",
           timestamp: (/* @__PURE__ */ new Date()).toISOString(),
           message: by === void 0 ? "Edited in mosaic edit" : `Edited by ${by} in mosaic edit`
         },
@@ -4449,25 +4565,46 @@ var ArchiveSource = class {
    * Adds an edit -- an archive of one section, as `EditSession` writes them -- to an
    * archive, as a section of its own.
    *
-   * It goes in its place in the order of edits rather than at the end: the edit sections
-   * at the end of an archive are kept sorted by `order`, so an edit that arrives late is
-   * put before the newer ones it lost to, and since a later section wins, the newest edit
-   * shows whatever order they came in. Everyone who adds the same edits ends up with the
-   * same archive. Sections without an order -- the original ones, or edits saved without a
-   * clock -- are never reordered; edits go after them.
+   * It goes where its chain puts it, not simply at the end: an edit that arrives late is
+   * put before the newer ones made after it, and of two made at once, the same one wins
+   * everywhere. Everyone who adds the same edits, in whatever order, ends up with the same
+   * archive.
+   *
+   * An archive is one chain, so an edit made on a version it does not have yet is not
+   * added beside it: it waits, and goes in when that version does. Answers with every edit
+   * that went in -- this one, and any it let in after it -- in the order they did; nothing
+   * when this one waits, or is here already.
    *
    * Its rows are copied into the archive's tables and its references pointed at them. An
-   * edit already here, by section id, is not added twice. Says whether it was added.
+   * edit already here, or waiting, is not added twice.
    */
-  addEdit(url, edit, order, compare) {
+  addEdit(url, edit) {
     const archive = this.archiveAt(url);
     if (!archive) throw new Error("that archive is not open");
     const file = archive.alone;
-    const [incoming] = edit.index.sections;
-    if (!incoming) return false;
-    if (file.index.sections.some((section2) => section2.header.id === incoming.header.id && section2.header.application === incoming.header.application)) return false;
-    const placed = order(incoming.header);
-    if (!placed) throw new Error("an edit needs a place in the order");
+    const has = (version) => file.index.sections.some((section) => section.header.version === version);
+    const versionOf = (one) => one.index.sections[0]?.header;
+    const waiting = this.waiting.get(url) ?? [];
+    this.waiting.set(url, waiting);
+    const incoming = versionOf(edit);
+    if (!incoming || has(incoming.version) || waiting.some((one) => versionOf(one)?.version === incoming.version)) return [];
+    waiting.push(edit);
+    const ready = () => waiting.findIndex((one) => {
+      const madeOn = versionOf(one).previousVersion;
+      return madeOn === void 0 || has(madeOn);
+    });
+    const added = [];
+    for (let at = ready(); at >= 0; at = ready()) {
+      const [next] = waiting.splice(at, 1);
+      this.insertEdit(url, file, next);
+      added.push(next);
+    }
+    if (added.length > 0) this.remerge(url);
+    return added;
+  }
+  /** An edit's section, into an archive: its rows copied into the archive's tables. */
+  insertEdit(url, file, edit) {
+    const incoming = edit.index.sections[0];
     const section = { header: { ...incoming.header }, nodes: [] };
     for (const node of incoming.nodes) {
       const components = [];
@@ -4491,15 +4628,12 @@ var ArchiveSource = class {
       }
       section.nodes.push({ id: node.id, components });
     }
-    let at = file.index.sections.length;
-    while (at > 0) {
-      const before = order(file.index.sections[at - 1].header);
-      if (!before || compare(before, placed) < 0) break;
-      at--;
-    }
-    file.index.sections.splice(at, 0, section);
-    this.remerge(url);
-    return true;
+    file.index.sections = orderSections([...file.index.sections, section]);
+  }
+  /** The newest version of an archive: what the next edit to it is made on. */
+  headOf(url) {
+    const head = headOf(this.archiveAt(url)?.alone.index.sections ?? [])?.header;
+    return head && { tessera: head.id, version: head.version };
   }
   /**
    * How much has been edited, across every archive open: the sections editing wrote
@@ -5013,15 +5147,6 @@ async function mountEditor(options) {
 
 // src/viewer/collab/EditSession.ts
 var EDIT_APPLICATION = "mosaic edit";
-function byOrder(a2, b) {
-  if (a2.clock !== b.clock) return a2.clock - b.clock;
-  if (a2.author !== b.author) return a2.author < b.author ? -1 : 1;
-  return a2.id < b.id ? -1 : a2.id > b.id ? 1 : 0;
-}
-function orderOf(header) {
-  if (header.application !== EDIT_APPLICATION || !/^\d+$/.test(header.dataVersion)) return void 0;
-  return { clock: Number(header.dataVersion), author: header.author, id: header.id };
-}
 function editFile(about, ops, context) {
   const file = new MosaicFile();
   const nodes = /* @__PURE__ */ new Map();
@@ -5053,10 +5178,11 @@ function editFile(about, ops, context) {
   }
   file.AddSection({
     header: {
-      id: about.id,
+      id: about.tessera,
+      version: about.id,
+      ...about.previousVersion !== void 0 ? { previousVersion: about.previousVersion } : {},
       application: EDIT_APPLICATION,
       author: about.author,
-      dataVersion: String(about.clock),
       timestamp: about.time,
       message: about.message
     },
@@ -5068,19 +5194,30 @@ async function readEdit(bytes) {
   const file = await LoadMosaicFile(bytes);
   const [section, ...more] = file.index.sections;
   if (!section || more.length > 0) throw new Error("an edit is an archive of exactly one section");
-  const order = orderOf(section.header);
-  if (!order) throw new Error(`not an edit: written by "${section.header.application}" without a clock`);
-  return { ...order, time: section.header.timestamp, message: section.header.message, file, bytes };
+  const { header } = section;
+  return {
+    id: header.version,
+    tessera: header.id,
+    ...header.previousVersion !== void 0 ? { previousVersion: header.previousVersion } : {},
+    author: header.author,
+    time: header.timestamp,
+    message: header.message,
+    file,
+    bytes
+  };
 }
 function opsOf(edit) {
+  return opsIn(edit.file);
+}
+function opsIn(file) {
   const ops = [];
-  for (const node of edit.file.index.sections[0]?.nodes ?? []) {
+  for (const node of file.index.sections[0]?.nodes ?? []) {
     for (const ref of node.components ?? []) {
       if (operationOf(ref) === "DELETE" /* Delete */) {
         ops.push({ node: node.id, type: ref.type, value: void 0, ref: ref.id, delete: true });
         continue;
       }
-      const row = ref.index === void 0 ? void 0 : edit.file.serializedComponents.get(ref.type)?.[ref.index];
+      const row = ref.index === void 0 ? void 0 : file.serializedComponents.get(ref.type)?.[ref.index];
       if (row !== void 0) ops.push({ node: node.id, type: ref.type, value: JSON.parse(row) });
     }
   }
@@ -5091,9 +5228,8 @@ var EditSession = class {
   transport;
   context;
   applyEdit;
-  /** Every edit seen, by id. */
+  /** Every edit seen, by version. */
   log = /* @__PURE__ */ new Map();
-  clock = 0;
   /** Edits are read one at a time, in the order they came, since reading is async. */
   queue = Promise.resolve();
   constructor(options) {
@@ -5121,16 +5257,25 @@ var EditSession = class {
     }
     return caught;
   }
-  /** Every edit seen so far, oldest first. */
+  /** Every edit seen so far, oldest first: in the order of their chain. */
   edits() {
-    return [...this.log.values()].sort(byOrder);
+    const placed = [...this.log.values()].map((edit) => ({
+      edit,
+      header: { id: edit.tessera, version: edit.id, previousVersion: edit.previousVersion }
+    }));
+    return orderSections(placed).map((entry) => entry.edit);
   }
-  /** Makes an edit here: writes it as an archive, adds it, and sends it to everyone else. */
+  /**
+   * Makes an edit here: writes it as an archive, adds it, and sends it to everyone else.
+   * It is made on the archive's newest version, so it comes after every edit seen so far.
+   */
   async make(ops, message2 = "") {
+    const head = ops[0] ? this.context.headOf(ops[0].node) : void 0;
     const about = {
-      id: crypto.randomUUID(),
+      id: newVersion(),
+      tessera: head?.tessera ?? newVersion(),
+      ...head ? { previousVersion: head.version } : {},
       author: this.author,
-      clock: ++this.clock,
       time: (/* @__PURE__ */ new Date()).toISOString(),
       message: message2
     };
@@ -5145,7 +5290,6 @@ var EditSession = class {
     return this.serially(async () => {
       const edit = await readEdit(bytes);
       if (this.log.has(edit.id)) return false;
-      this.clock = Math.max(this.clock, edit.clock);
       this.take(edit, edit.author !== this.author);
       return true;
     });
@@ -5969,7 +6113,7 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
   renderer.toneMapping = THREE.AgXToneMapping ?? THREE.NeutralToneMapping ?? THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 0.82;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.shadowMap.autoUpdate = true;
   const scene = new THREE.Scene();
   const paper = getComputedStyle(document.documentElement).getPropertyValue("--stage").trim();
@@ -5985,6 +6129,7 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
   const key = new THREE.DirectionalLight(16773596, 3.4);
   key.castShadow = true;
   key.shadow.mapSize.set(4096, 4096);
+  key.shadow.radius = 3;
   key.shadow.bias = -4e-4;
   scene.add(key, key.target);
   const ground = new THREE.Mesh(
@@ -6096,7 +6241,7 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
       for (const path of parsed.paths) {
         const style = path.userData?.style ?? {};
         if (style.fill !== void 0 && style.fill !== "none") {
-          for (const shape of svg.SVGLoader.createShapes(path)) {
+          for (const shape of path.toShapes()) {
             gather(new THREE.ShapeGeometry(shape), path.color, style.fillOpacity ?? 1);
           }
         }
@@ -6910,14 +7055,18 @@ async function startSharedEditing(options) {
     author: me,
     transport,
     context: {
+      headOf: (node) => source2.headOf(archiveOfNode(node)),
       referenceOf: (node, type) => source2.referenceOf(archiveOfNode(node), node, type),
       schemaOf: (node, type) => source2.schemaOf(archiveOfNode(node), type)
     },
     apply: (edit, remote) => {
-      const ops = opsOf(edit);
-      const url = ops[0] && archiveFor(ops[0].node);
+      const first = opsOf(edit)[0];
+      const url = first && archiveFor(first.node);
       if (!url) return;
-      source2.addEdit(url, edit.file, orderOf, byOrder);
+      showStats();
+      const added = source2.addEdit(url, edit.file);
+      if (added.length === 0) return;
+      const ops = added.flatMap(opsIn);
       const refreshed = editor2.refresh();
       showStats();
       if (ops.some((op) => op.delete)) {

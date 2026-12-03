@@ -4,6 +4,7 @@ import type { DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
 import { duckdb } from "./runtime.ts";
 import { LoadMosaicFile, type MosaicFile } from "../MosaicFile.ts";
 import { indexOf, operationOf } from "../ComponentReference.ts";
+import { orderSections } from "../Versions.ts";
 import {
     FIXED_COLUMNS, planColumns, planColumnsFromRows, storedColumns, extractionFor, quoteIdentifier,
     type ColumnPlan, type StoredColumn,
@@ -35,15 +36,19 @@ const FIXED_SCHEMA = [
         format   VARCHAR,
         schema   JSON
     )`,
+    // A section is a version: `section_id` is the tessera it is a version of, `version` and
+    // `previous_version` place it in that tessera's chain, and `ordinal` is its place in the
+    // order the chain gives -- which is the order every query here layers sections in.
     `CREATE TABLE IF NOT EXISTS mosaic_section (
-        file_id      VARCHAR,
-        ordinal      BIGINT,
-        section_id   VARCHAR,
-        message      VARCHAR,
-        data_version VARCHAR,
-        author       VARCHAR,
-        timestamp    VARCHAR,
-        application  VARCHAR
+        file_id          VARCHAR,
+        ordinal          BIGINT,
+        section_id       VARCHAR,
+        message          VARCHAR,
+        version          VARCHAR,
+        previous_version VARCHAR,
+        author           VARCHAR,
+        timestamp        VARCHAR,
+        application      VARCHAR
     )`,
     `CREATE TABLE IF NOT EXISTS mosaic_node (
         file_id         VARCHAR,
@@ -295,7 +300,7 @@ export class MosaicDatabase {
              SELECT json_extract_string(j, '$.row.file_id'), json_extract(j, '$.row.ordinal')::BIGINT,
                     json_extract_string(j, '$.row.source'), json_extract_string(j, '$.row.version'), now()
              FROM (SELECT ?::JSON AS j)`,
-            { row: { file_id: fileId, ordinal: await this.nextOrdinal(), source, version: file.index.header.MosaicVersion } },
+            { row: { file_id: fileId, ordinal: await this.nextOrdinal(), source, version: file.index.header.mosaicVersion } },
         );
 
         const imports = await this.batchWriter(
@@ -386,18 +391,23 @@ export class MosaicDatabase {
                     json_extract(j, '$.row.idx')::BIGINT, json_extract_string(j, '$.row.operation')
              ${FROM_JSON_ROWS}`);
 
-        for (const [sectionOrdinal, section] of file.index.sections.entries()) {
+        // Numbered in the order of the chain, whatever order they were handed over in, so a
+        // query layering by ordinal layers as the chain says.
+        for (const [sectionOrdinal, section] of orderSections(file.index.sections).entries()) {
             await this.runWithJson(
                 `INSERT INTO mosaic_section
+                     (file_id, ordinal, section_id, message, version, previous_version, author, timestamp, application)
                  SELECT json_extract_string(j, '$.row.file_id'), json_extract(j, '$.row.ordinal')::BIGINT,
                         json_extract_string(j, '$.row.section_id'), json_extract_string(j, '$.row.message'),
-                        json_extract_string(j, '$.row.data_version'), json_extract_string(j, '$.row.author'),
-                        json_extract_string(j, '$.row.timestamp'), json_extract_string(j, '$.row.application')
+                        json_extract_string(j, '$.row.version'), json_extract_string(j, '$.row.previous_version'),
+                        json_extract_string(j, '$.row.author'), json_extract_string(j, '$.row.timestamp'),
+                        json_extract_string(j, '$.row.application')
                  FROM (SELECT ?::JSON AS j)`,
                 {
                     row: {
                         file_id: fileId, ordinal: sectionOrdinal, section_id: section.header.id,
-                        message: section.header.message, data_version: section.header.dataVersion,
+                        message: section.header.message, version: section.header.version,
+                        previous_version: section.header.previousVersion ?? null,
                         author: section.header.author, timestamp: section.header.timestamp,
                         application: section.header.application,
                     },

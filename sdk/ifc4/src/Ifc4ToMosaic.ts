@@ -1,4 +1,4 @@
-import { CORE_TYPE, CORE_SCHEMAS, GLTF_TYPE, GLTF_SCHEMAS, Type } from "mosaic-ts";
+import { CORE_TYPE, CORE_SCHEMAS, GLTF_TYPE, GLTF_SCHEMAS, Type, nameUuid, newVersion } from "mosaic-ts";
 import type { MosaicSourceDocument, SectionElement } from "mosaic-ts";
 import { MosaicBuilder } from "./Builder.ts";
 import { GeometryPacker, type PlacedGeometry } from "./Geometry.ts";
@@ -755,10 +755,13 @@ export function ifc4ToMosaic(api: Ifc4Api, modelID: number, options: Ifc4Convert
         }
     })();
 
+    // The tessera is the IFC project: named after its GlobalId, as its node is, so the same
+    // project exported again is a new version of the same tessera. A file with no single
+    // project falls back on the file it came from.
     const header: SectionElement["header"] = {
-        id: "ifc4-import",
+        id: projectRoot !== undefined ? nameUuid(`ifc4::tessera/${projectRoot}`) : mint.made("tessera"),
+        version: newVersion(),
         message: `Imported from ${ifcSchema}`,
-        dataVersion: "1.0.0",
         author: "",
         timestamp: new Date().toISOString(),
         application: "mosaic-ifc4",
@@ -769,7 +772,7 @@ export function ifc4ToMosaic(api: Ifc4Api, modelID: number, options: Ifc4Convert
         description: `Converted from an ${ifcSchema} model. The spatial tree is core::child; every other IFC relationship is a component.`,
         components: Object.fromEntries(used.map(typeID => [typeID, builder.components.get(typeID)!])),
         index: {
-            header: { MosaicVersion: "post-alpha" },
+            header: { mosaicVersion: "post-alpha" },
             imports: [],
             componentTables: used.map(typeID => {
                 const schema = schemas[typeID];

@@ -1164,7 +1164,9 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
   // in a couple of dozen calls, so the depth pass is a couple of dozen more, and only on a
   // frame that redraws at all.
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  // PCF is the soft kind: since three r185 it samples a small disc around each point, as
+  // wide as the light's shadow radius, which is where the softness is set (see the key).
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   // A shadow is only as dark as the light that fills it, so most of the strength comes
   // from the rig below. What the map itself decides is how sharp the edge is.
   renderer.shadowMap.autoUpdate = true;
@@ -1206,6 +1208,9 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
   const key = new THREE.DirectionalLight(0xfff1dc, 3.4);
   key.castShadow = true;
   key.shadow.mapSize.set(4096, 4096);
+  // How far the shadow's edge is spread, in texels of the map. A map this fine draws a
+  // pencil line at the default of one; a few texels reads as daylight rather than a spot.
+  key.shadow.radius = 3;
   key.shadow.bias = -0.0004;
   scene.add(key, key.target);
 
@@ -1437,7 +1442,8 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
         const style = path.userData?.style ?? {};
 
         if (style.fill !== undefined && style.fill !== "none") {
-          for (const shape of svg.SVGLoader.createShapes(path)) {
+          // A path makes its own shapes, holes and fill rule included, since three r185.
+          for (const shape of path.toShapes()) {
             gather(new THREE.ShapeGeometry(shape), path.color, style.fillOpacity ?? 1);
           }
         }

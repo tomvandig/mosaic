@@ -73,7 +73,6 @@ export async function convertIfcFile(inputPath: string, options: Ifc4FileOptions
             seed: path.basename(source),
             ...options,
             provenance: {
-                id: path.basename(source),
                 message: `Imported from ${path.basename(source)}`,
                 ...options.provenance,
             },

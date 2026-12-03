@@ -5,6 +5,7 @@ import { GLTF_TYPE, GLTF_SCHEMAS, type GltfComponentType } from "./schemas.ts";
 import { CORE_TYPE, CORE_SCHEMAS } from "../core/schemas.ts";
 import type { GltfDocument, GltfNode, GltfImage, GltfTextureInfo } from "./GltfDocument.ts";
 import { composeTrs, multiply, IDENTITY } from "./matrix.ts";
+import { newVersion } from "../Versions.ts";
 
 export interface ConvertOptions {
     /** Resolves a glTF buffer to its bytes. Called once per buffer, in document order. */
@@ -364,10 +365,12 @@ export function gltfToMosaic(gltf: GltfDocument, options: ConvertOptions): Conve
     const schemas: Record<string, unknown> = { ...GLTF_SCHEMAS, ...CORE_SCHEMAS };
     const used = Object.keys(components).filter(typeID => components[typeID]!.length > 0);
 
+    // A tessera and a version of their own, unless the caller says which: taken from
+    // neither the node ids' sequence nor each other, so node ids come out as they always have.
     const header: SectionElement["header"] = {
-        id: "gltf-import",
+        id: newVersion(),
+        version: newVersion(),
         message: "Imported from glTF",
-        dataVersion: "1.0.0",
         author: "",
         timestamp: new Date().toISOString(),
         application: gltf.asset?.generator ?? "mosaic",
@@ -378,7 +381,7 @@ export function gltfToMosaic(gltf: GltfDocument, options: ConvertOptions): Conve
         description: `Converted from a glTF ${gltf.asset?.version ?? "2.0"} document.`,
         components: Object.fromEntries(used.map(typeID => [typeID, components[typeID]!])),
         index: {
-            header: { MosaicVersion: "post-alpha" },
+            header: { mosaicVersion: "post-alpha" },
             imports: [],
             componentTables: used.map(typeID => ({
                 filename: `${typeID}.ndjson`,

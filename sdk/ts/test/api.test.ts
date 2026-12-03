@@ -6,7 +6,9 @@ import os from "node:os";
 import { randomUUID } from "node:crypto";
 import { serve, unimplementedOperations, API_ROUTES, type RunningServer } from "../src/api/index.ts";
 import { CreateTesseraVersionResponseState, MosaicFileDownloadType } from "../src/api/MosaicApiTypes.ts";
-import { LoadMosaicFile } from "../src/MosaicFile.ts";
+import { LoadMosaicFile, MosaicFile, WriteMosaicFile } from "../src/MosaicFile.ts";
+import { importedVersion } from "../src/api/Store.ts";
+import { rebaseOnto } from "../src/Versions.ts";
 import { packMosaicSource } from "../src/MosaicPack.ts";
 import { readExample, resolveExampleSchema } from "./fixtures.ts";
 
@@ -51,15 +53,43 @@ async function archiveBytes(name: string): Promise<Buffer> {
     return Buffer.from(await packMosaicSource(readExample(name), resolveExampleSchema));
 }
 
-/** Creates a tessera and uploads an archive into a blob for it. */
+/**
+ * An example archive made into versions of a tessera, as a client does before publishing:
+ * every section a new version of it, one after another, the first made on `onto`.
+ */
+async function versionsOf(example: string, tesseraId: string, onto?: string): Promise<{ bytes: Buffer; versions: string[] }> {
+    const file = await LoadMosaicFile(await archiveBytes(example));
+    rebaseOnto(file.index.sections, tesseraId, onto);
+    return {
+        bytes: Buffer.from(await WriteMosaicFile(file)),
+        versions: file.index.sections.map(section => section.header.version),
+    };
+}
+
+/** Uploads bytes into a fresh blob for a tessera. */
+async function uploaded(api: Awaited<ReturnType<typeof withServer>>, tesseraId: string, bytes: Buffer) {
+    const reserved = await api.send("POST", `/mosaic-api/tesserae/${tesseraId}/upload-mosaic-blob-url`);
+    await api.put(`/mosaic-api/upload/${reserved.body.blobId}`, bytes);
+    return { blobId: reserved.body.blobId as string, putURL: reserved.body.putURL as string };
+}
+
+/** Publishes an example as the next versions of a tessera, made on `onto`. */
+async function publish(api: Awaited<ReturnType<typeof withServer>>, tesseraId: string, example: string, onto?: string) {
+    const { bytes, versions } = await versionsOf(example, tesseraId, onto);
+    const { blobId } = await uploaded(api, tesseraId, bytes);
+    const created = await api.send("POST", `/mosaic-api/tesserae/${tesseraId}/versions`, { blobId });
+    return { created, versions, blobId };
+}
+
+/** Creates a tessera and uploads an archive of its first versions into a blob for it. */
 async function tesseraWithBlob(api: Awaited<ReturnType<typeof withServer>>, example = "house-v1") {
     const tesseraId = randomUUID();
     await api.send("POST", "/mosaic-api/tesserae", { id: tesseraId, name: "House" });
 
-    const reserved = await api.send("POST", `/mosaic-api/tesserae/${tesseraId}/upload-mosaic-blob-url`);
-    await api.put(`/mosaic-api/upload/${reserved.body.blobId}`, await archiveBytes(example));
+    const { bytes, versions } = await versionsOf(example, tesseraId);
+    const { blobId, putURL } = await uploaded(api, tesseraId, bytes);
 
-    return { tesseraId, blobId: reserved.body.blobId as string, putURL: reserved.body.putURL as string };
+    return { tesseraId, blobId, putURL, bytes, versions };
 }
 
 // ---------------------------------------------------------------------------
@@ -206,18 +236,17 @@ test("a tessera that is not there is a 404, and a duplicate is a 400", async () 
 test("a blob url is handed out, uploaded to, and read back byte for byte", async () => {
     const api = await withServer();
     try {
-        const { blobId, putURL } = await tesseraWithBlob(api);
+        const { tesseraId, blobId, putURL, bytes } = await tesseraWithBlob(api);
         assert.equal(putURL, `${api.server.url}/mosaic-api/upload/${blobId}`);
 
-        const uploaded = await archiveBytes("house-v1");
         const downloaded = await api.bytes(`/mosaic-api/download/${blobId}`);
 
         assert.equal(downloaded.status, 200);
-        assert.deepEqual([...downloaded.buffer], [...uploaded], "what came back is what went up");
+        assert.deepEqual([...downloaded.buffer], [...bytes], "what came back is what went up");
 
-        // And it really is an archive.
+        // And it really is an archive, of versions of the tessera.
         const file = await LoadMosaicFile(downloaded.buffer);
-        assert.equal(file.index.sections[0]!.header.id, "house-v1");
+        assert.equal(file.index.sections[0]!.header.id, tesseraId);
     } finally {
         await api.server.close();
         fs.rmSync(api.dir, { recursive: true, force: true });
@@ -241,12 +270,11 @@ test("a blob nobody uploaded is a 404", async () => {
 test("a version is created from an uploaded blob, and shows up in the tessera's history", async () => {
     const api = await withServer();
     try {
-        const { tesseraId, blobId } = await tesseraWithBlob(api);
-        const versionId = randomUUID();
+        const { tesseraId, blobId, versions } = await tesseraWithBlob(api);
+        const versionId = versions.at(-1)!;
 
-        const created = await api.send("POST", `/mosaic-api/tesserae/${tesseraId}/versions`, {
-            id: versionId, previousTesseraVersionId: "", blobId,
-        });
+        // The archive says which versions it holds; the command only says where it is.
+        const created = await api.send("POST", `/mosaic-api/tesserae/${tesseraId}/versions`, { blobId });
 
         assert.equal(created.status, 200);
         assert.equal(created.body.state, CreateTesseraVersionResponseState.Ok);
@@ -255,6 +283,7 @@ test("a version is created from an uploaded blob, and shows up in the tessera's 
         // The provenance came off the archive's newest section.
         const version = await api.get(`/mosaic-api/tesserae/${tesseraId}/versions/${versionId}`);
         assert.equal(version.body.tesseraId, tesseraId);
+        assert.equal(version.body.previousVersionId, undefined, "a first version is made on nothing");
         assert.equal(version.body.provenance.author, "ada@example.com");
         assert.equal(version.body.provenance.message, "Initial two walls");
 
@@ -269,26 +298,145 @@ test("a version is created from an uploaded blob, and shows up in the tessera's 
     }
 });
 
-test("a version that does not follow the latest one is OUT_OF_DATE", async () => {
+test("a version made on anything but the newest one is OUT_OF_DATE", async () => {
     const api = await withServer();
     try {
-        const { tesseraId, blobId } = await tesseraWithBlob(api);
-        const first = randomUUID();
-        await api.send("POST", `/mosaic-api/tesserae/${tesseraId}/versions`, { id: first, previousTesseraVersionId: "", blobId });
+        const tesseraId = randomUUID();
+        await api.send("POST", "/mosaic-api/tesserae", { id: tesseraId, name: "House" });
+        const first = await publish(api, tesseraId, "house-v1");
+        const base = first.versions.at(-1)!;
 
-        // Claiming to follow nothing, when the tessera is already on a version.
-        const stale = await api.send("POST", `/mosaic-api/tesserae/${tesseraId}/versions`, {
-            id: randomUUID(), previousTesseraVersionId: "", blobId,
-        });
+        // Two people make the next version on the same one; the first to publish wins.
+        const theirs = await publish(api, tesseraId, "house-v2", base);
+        assert.equal(theirs.created.body.state, CreateTesseraVersionResponseState.Ok);
 
-        assert.equal(stale.body.state, CreateTesseraVersionResponseState.OutOfDate);
-        assert.match(stale.body.validationErrors[0], new RegExp(`on version ${first}`));
+        const ours = await publish(api, tesseraId, "house-v2", base);
+        assert.equal(ours.created.body.state, CreateTesseraVersionResponseState.OutOfDate);
+        assert.match(ours.created.body.validationErrors[0], new RegExp(`on version ${theirs.versions.at(-1)}`));
 
-        // Following the one it is actually on works.
-        const good = await api.send("POST", `/mosaic-api/tesserae/${tesseraId}/versions`, {
-            id: randomUUID(), previousTesseraVersionId: first, blobId,
-        });
-        assert.equal(good.body.state, CreateTesseraVersionResponseState.Ok);
+        // Made on the version it is actually on, it goes in.
+        const again = await publish(api, tesseraId, "house-v2", theirs.versions.at(-1));
+        assert.equal(again.created.body.state, CreateTesseraVersionResponseState.Ok);
+    } finally {
+        await api.server.close();
+        fs.rmSync(api.dir, { recursive: true, force: true });
+    }
+});
+
+test("publishing the same versions again changes nothing", async () => {
+    const api = await withServer();
+    try {
+        const { tesseraId, blobId, versions } = await tesseraWithBlob(api);
+        for (let i = 0; i < 2; i++) {
+            const created = await api.send("POST", `/mosaic-api/tesserae/${tesseraId}/versions`, { blobId });
+            assert.equal(created.body.state, CreateTesseraVersionResponseState.Ok);
+        }
+        const details = await api.get(`/mosaic-api/tesserae/${tesseraId}`);
+        assert.deepEqual(details.body.history.map((version: any) => version.versionId), versions);
+    } finally {
+        await api.server.close();
+        fs.rmSync(api.dir, { recursive: true, force: true });
+    }
+});
+
+test("a section of another tessera, or made on a version this one lacks, is a VALIDATION_ERROR", async () => {
+    const api = await withServer();
+    try {
+        const tesseraId = randomUUID();
+        await api.send("POST", "/mosaic-api/tesserae", { id: tesseraId, name: "House" });
+
+        const elsewhere = await versionsOf("house-v1", randomUUID());
+        const foreign = await uploaded(api, tesseraId, elsewhere.bytes);
+        const refused = await api.send("POST", `/mosaic-api/tesserae/${tesseraId}/versions`, { blobId: foreign.blobId });
+        assert.equal(refused.body.state, CreateTesseraVersionResponseState.ValidationError);
+        assert.match(refused.body.validationErrors[0], /not of this tessera/);
+
+        const stray = await publish(api, tesseraId, "house-v1", randomUUID());
+        assert.equal(stray.created.body.state, CreateTesseraVersionResponseState.ValidationError);
+        assert.match(stray.created.body.validationErrors[0], /which this tessera does not have/);
+    } finally {
+        await api.server.close();
+        fs.rmSync(api.dir, { recursive: true, force: true });
+    }
+});
+
+test("every section is a version, and each reads as far as itself", async () => {
+    const api = await withServer();
+    try {
+        const { tesseraId, all } = await tesseraWithHistory(api);
+        const details = await api.get(`/mosaic-api/tesserae/${tesseraId}`);
+        assert.deepEqual(details.body.history.map((version: any) => version.versionId), all);
+        assert.deepEqual(details.body.history.map((version: any) => version.previousVersionId), [undefined, ...all.slice(0, -1)]);
+
+        // Each version's history holds it and what came before it, and nothing after.
+        for (const [at, versionId] of all.entries()) {
+            const asked = await api.send("PUT",
+                `/mosaic-api/tesserae/${tesseraId}/versions/${versionId}/download-mosaic?downloadType=${MosaicFileDownloadType.WholeTesseraHistoryIntact}`);
+            const file = await LoadMosaicFile((await api.bytes(asked.body.blobUrl.replace(api.server.url, ""))).buffer);
+            assert.deepEqual(file.index.sections.map(section => section.header.version), all.slice(0, at + 1));
+        }
+
+        // Just one version is its one section, which says what it was made on.
+        const asked = await api.send("PUT",
+            `/mosaic-api/tesserae/${tesseraId}/versions/${all[1]}/download-mosaic?downloadType=${MosaicFileDownloadType.JustThisVersion}`);
+        const alone = await LoadMosaicFile((await api.bytes(asked.body.blobUrl.replace(api.server.url, ""))).buffer);
+        assert.deepEqual(alone.index.sections.map(section => [section.header.version, section.header.previousVersion]), [[all[1], all[0]]]);
+    } finally {
+        await api.server.close();
+        fs.rmSync(api.dir, { recursive: true, force: true });
+    }
+});
+
+test("an import uri in the API's own address names a tessera, and maybe one version of it", () => {
+    const t = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const v = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    assert.deepEqual(importedVersion(`https://example.com/mosaic-api/tesserae/${t}/versions/${v}`), { tesseraId: t, versionId: v });
+    assert.deepEqual(importedVersion(`tesserae/${t}/versions/${v}/download-mosaic?downloadType=just_this_version`), { tesseraId: t, versionId: v });
+    assert.deepEqual(importedVersion(`/mosaic-api/tesserae/${t.toUpperCase()}`), { tesseraId: t }, "no version: the latest");
+    assert.equal(importedVersion("../lib/bench.tsr"), undefined, "a file name is matched by name instead");
+    assert.equal(importedVersion(`https://example.com/not-tesserae/${t}`), undefined);
+});
+
+test("an import that names a version by the API's address is read at that version", async () => {
+    const api = await withServer();
+    try {
+        const { tesseraId: house, all } = await tesseraWithHistory(api);
+
+        /** A plaza importing the house through `uri`, published, and the scope it is read in. */
+        const plazaImporting = async (uri: string) => {
+            const plaza = randomUUID();
+            const version = randomUUID();
+            await api.send("POST", "/mosaic-api/tesserae", { id: plaza, name: `Plaza ${plaza.slice(0, 8)}` });
+
+            const file = new MosaicFile();
+            file.AddImport({ uri });
+            file.AddSection({
+                header: { id: plaza, version, message: "A plaza", author: "", timestamp: "", application: "test" },
+                nodes: [{ id: randomUUID(), components: [{ type: "core::name", id: "Plaza" }] }],
+            });
+            const { blobId } = await uploaded(api, plaza, Buffer.from(await WriteMosaicFile(file)));
+            const created = await api.send("POST", `/mosaic-api/tesserae/${plaza}/versions`, { blobId });
+            assert.equal(created.body.state, CreateTesseraVersionResponseState.Ok, JSON.stringify(created.body));
+
+            return await api.server.store.resolveScope([{ tesseraId: plaza, versionId: version }]);
+        };
+        const houseIn = (scope: Awaited<ReturnType<typeof plazaImporting>>) =>
+            scope.entries.find(entry => entry.tesseraId === house);
+
+        // Pinned to the first version: that one, though the house has moved on since.
+        const pinned = await plazaImporting(`${api.server.url}/mosaic-api/tesserae/${house}/versions/${all[0]}`);
+        assert.equal(houseIn(pinned)?.versionId, all[0]);
+        assert.equal(houseIn(pinned)?.imported, true);
+        assert.notEqual(pinned.entries.at(-1)?.tesseraId, house, "the import lies beneath what imports it");
+
+        // Naming only the tessera: its latest.
+        const latest = await plazaImporting(`tesserae/${house}`);
+        assert.equal(houseIn(latest)?.versionId, all.at(-1));
+
+        // Naming a version the house does not have: said, and left out.
+        const missing = await plazaImporting(`/mosaic-api/tesserae/${house}/versions/${randomUUID()}`);
+        assert.equal(houseIn(missing), undefined);
+        assert.match(missing.warnings.join(" "), /a version the tessera "House" does not have/);
     } finally {
         await api.server.close();
         fs.rmSync(api.dir, { recursive: true, force: true });
@@ -304,9 +452,7 @@ test("a blob that is not an archive is a VALIDATION_ERROR, not a crash", async (
         const reserved = await api.send("POST", `/mosaic-api/tesserae/${tesseraId}/upload-mosaic-blob-url`);
         await api.put(`/mosaic-api/upload/${reserved.body.blobId}`, Buffer.from("not an archive"));
 
-        const created = await api.send("POST", `/mosaic-api/tesserae/${tesseraId}/versions`, {
-            id: randomUUID(), previousTesseraVersionId: "", blobId: reserved.body.blobId,
-        });
+        const created = await api.send("POST", `/mosaic-api/tesserae/${tesseraId}/versions`, { blobId: reserved.body.blobId });
 
         assert.equal(created.body.state, CreateTesseraVersionResponseState.ValidationError);
         assert.match(created.body.validationErrors[0], /not a readable Mosaic archive/);
@@ -322,9 +468,7 @@ test("a version naming a blob nobody uploaded is a VALIDATION_ERROR", async () =
         const tesseraId = randomUUID();
         await api.send("POST", "/mosaic-api/tesserae", { id: tesseraId, name: "House" });
 
-        const created = await api.send("POST", `/mosaic-api/tesserae/${tesseraId}/versions`, {
-            id: randomUUID(), previousTesseraVersionId: "", blobId: randomUUID(),
-        });
+        const created = await api.send("POST", `/mosaic-api/tesserae/${tesseraId}/versions`, { blobId: randomUUID() });
 
         assert.equal(created.body.state, CreateTesseraVersionResponseState.ValidationError);
         assert.match(created.body.validationErrors[0], /has not been uploaded/);
@@ -338,29 +482,26 @@ test("a version naming a blob nobody uploaded is a VALIDATION_ERROR", async () =
 // Downloads
 // ---------------------------------------------------------------------------
 
-/** A tessera with two versions: house-v1, then house-v2 on top of it. */
+/**
+ * A tessera with house-v1 published, then house-v2 on top of it: one version from the first,
+ * two from the second, since every section is a version. `versions` is the newest after
+ * each publish, `all` every version in order.
+ */
 async function tesseraWithHistory(api: Awaited<ReturnType<typeof withServer>>) {
     const tesseraId = randomUUID();
     await api.send("POST", "/mosaic-api/tesserae", { id: tesseraId, name: "House" });
 
     const versions: string[] = [];
-    let previous = "";
+    const all: string[] = [];
 
     for (const example of ["house-v1", "house-v2"]) {
-        const reserved = await api.send("POST", `/mosaic-api/tesserae/${tesseraId}/upload-mosaic-blob-url`);
-        await api.put(`/mosaic-api/upload/${reserved.body.blobId}`, await archiveBytes(example));
-
-        const versionId = randomUUID();
-        const created = await api.send("POST", `/mosaic-api/tesserae/${tesseraId}/versions`, {
-            id: versionId, previousTesseraVersionId: previous, blobId: reserved.body.blobId,
-        });
-        assert.equal(created.body.state, CreateTesseraVersionResponseState.Ok, JSON.stringify(created.body));
-
-        versions.push(versionId);
-        previous = versionId;
+        const published = await publish(api, tesseraId, example, all.at(-1));
+        assert.equal(published.created.body.state, CreateTesseraVersionResponseState.Ok, JSON.stringify(published.created.body));
+        versions.push(published.versions.at(-1)!);
+        all.push(...published.versions);
     }
 
-    return { tesseraId, versions };
+    return { tesseraId, versions, all };
 }
 
 test("downloading just this version rebuilds what was published, out of the database", async () => {
@@ -414,7 +555,7 @@ test("emptying the blob table really does remove the bytes", async () => {
 test("a version is still readable once its blob is gone", async () => {
     const api = await withServer();
     try {
-        const { tesseraId, versions } = await tesseraWithHistory(api);
+        const { tesseraId, versions, all } = await tesseraWithHistory(api);
 
         // Blobs carry bytes in and out; they are not storage. Once published, nothing the
         // server answers should depend on them still being there.
@@ -425,7 +566,7 @@ test("a version is still readable once its blob is gone", async () => {
         assert.equal(asked.status, 200);
 
         const file = await LoadMosaicFile((await api.bytes(asked.body.blobUrl.replace(api.server.url, ""))).buffer);
-        assert.deepEqual(file.index.sections.map(s => s.header.id), ["house-v1", "house-v1", "house-v2"]);
+        assert.deepEqual(file.index.sections.map(s => s.header.version), all);
     } finally {
         await api.server.close();
         fs.rmSync(api.dir, { recursive: true, force: true });
@@ -458,14 +599,15 @@ test("nodes can be fetched once the blobs are gone", async () => {
 test("downloading the whole history intact keeps every section", async () => {
     const api = await withServer();
     try {
-        const { tesseraId, versions } = await tesseraWithHistory(api);
+        const { tesseraId, versions, all } = await tesseraWithHistory(api);
 
         const asked = await api.send("PUT",
             `/mosaic-api/tesserae/${tesseraId}/versions/${versions[1]}/download-mosaic?downloadType=${MosaicFileDownloadType.WholeTesseraHistoryIntact}`);
         const file = await LoadMosaicFile((await api.bytes(asked.body.blobUrl.replace(api.server.url, ""))).buffer);
 
-        // house-v1 has one section and house-v2 has two, all kept.
-        assert.deepEqual(file.index.sections.map(s => s.header.id), ["house-v1", "house-v1", "house-v2"]);
+        // house-v1 has one section and house-v2 has two, all kept, as versions of the tessera.
+        assert.deepEqual(file.index.sections.map(s => s.header.version), all);
+        assert.ok(file.index.sections.every(s => s.header.id === tesseraId));
     } finally {
         await api.server.close();
         fs.rmSync(api.dir, { recursive: true, force: true });

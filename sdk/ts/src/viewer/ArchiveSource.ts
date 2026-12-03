@@ -1,5 +1,5 @@
 import { LoadMosaicFile, MosaicFile } from "../MosaicFile.ts";
-import { Convert } from "../MosaicIndexFile.ts";
+import { headOf, newVersion, orderSections, readIndex } from "../Versions.ts";
 import { collapseNodesByPath, federate } from "../MosaicFileOperations.ts";
 import { selectNodes } from "../Selection.ts";
 import { mosaicToGltf } from "../composition/MosaicToGltf.ts";
@@ -136,6 +136,8 @@ export class ArchiveSource implements MosaicSource {
     readonly kind = "archives";
 
     private readonly held = new Map<string, LoadedTessera>();
+    /** Edits made on a version an archive does not have yet, by the archive's url. */
+    private readonly waiting = new Map<string, MosaicFile[]>();
 
     constructor(loaded: LoadedTessera[] = []) {
         for (const tessera of loaded) this.held.set(tessera.id, tessera);
@@ -267,7 +269,7 @@ export class ArchiveSource implements MosaicSource {
         if (index === undefined) throw new Error("an archive needs an index.json");
 
         const edited = new MosaicFile();
-        edited.index = Convert.toMosaicIndexFile(index);
+        edited.index = readIndex(index);
 
         for (const [name, text] of Object.entries(files)) {
             if (!name.endsWith(".ndjson")) continue;
@@ -351,18 +353,22 @@ export class ArchiveSource implements MosaicSource {
 
         const referenceId = this.referenceOf(url, nodeId, type);
 
-        const last = file.index.sections.at(-1);
+        const last = headOf(file.index.sections);
         let section: SectionElement;
         if (last?.header.application === "mosaic edit" && (by === undefined || last.header.author === by)) {
             section = last;
+            // The run is one version, and a version is never different content: changed, it
+            // is a new version, made on the same one as before.
+            section.header.version = newVersion();
         } else {
             const before = last?.header;
             section = {
                 header: {
-                    id: before?.id ?? archive.name,
+                    id: before?.id ?? newVersion(),
+                    version: newVersion(),
+                    ...(before ? { previousVersion: before.version } : {}),
                     application: "mosaic edit",
                     author: by ?? before?.author ?? "",
-                    dataVersion: before?.dataVersion ?? "",
                     timestamp: new Date().toISOString(),
                     message: by === undefined ? "Edited in mosaic edit" : `Edited by ${by} in mosaic edit`,
                 },
@@ -450,32 +456,52 @@ export class ArchiveSource implements MosaicSource {
      * Adds an edit -- an archive of one section, as `EditSession` writes them -- to an
      * archive, as a section of its own.
      *
-     * It goes in its place in the order of edits rather than at the end: the edit sections
-     * at the end of an archive are kept sorted by `order`, so an edit that arrives late is
-     * put before the newer ones it lost to, and since a later section wins, the newest edit
-     * shows whatever order they came in. Everyone who adds the same edits ends up with the
-     * same archive. Sections without an order -- the original ones, or edits saved without a
-     * clock -- are never reordered; edits go after them.
+     * It goes where its chain puts it, not simply at the end: an edit that arrives late is
+     * put before the newer ones made after it, and of two made at once, the same one wins
+     * everywhere. Everyone who adds the same edits, in whatever order, ends up with the same
+     * archive.
+     *
+     * An archive is one chain, so an edit made on a version it does not have yet is not
+     * added beside it: it waits, and goes in when that version does. Answers with every edit
+     * that went in -- this one, and any it let in after it -- in the order they did; nothing
+     * when this one waits, or is here already.
      *
      * Its rows are copied into the archive's tables and its references pointed at them. An
-     * edit already here, by section id, is not added twice. Says whether it was added.
+     * edit already here, or waiting, is not added twice.
      */
-    addEdit(
-        url: string,
-        edit: MosaicFile,
-        order: (header: SectionElement["header"]) => { clock: number; author: string; id: string } | undefined,
-        compare: (a: { clock: number; author: string; id: string }, b: { clock: number; author: string; id: string }) => number,
-    ): boolean {
+    addEdit(url: string, edit: MosaicFile): MosaicFile[] {
         const archive = this.archiveAt(url);
         if (!archive) throw new Error("that archive is not open");
         const file = archive.alone;
 
-        const [incoming] = edit.index.sections;
-        if (!incoming) return false;
-        if (file.index.sections.some(section => section.header.id === incoming.header.id
-            && section.header.application === incoming.header.application)) return false;
-        const placed = order(incoming.header);
-        if (!placed) throw new Error("an edit needs a place in the order");
+        const has = (version: string) => file.index.sections.some(section => section.header.version === version);
+        const versionOf = (one: MosaicFile) => one.index.sections[0]?.header;
+        const waiting = this.waiting.get(url) ?? [];
+        this.waiting.set(url, waiting);
+
+        const incoming = versionOf(edit);
+        if (!incoming || has(incoming.version) || waiting.some(one => versionOf(one)?.version === incoming.version)) return [];
+        waiting.push(edit);
+
+        // Everything waiting whose version is here now goes in, until nothing more can.
+        const ready = () => waiting.findIndex(one => {
+            const madeOn = versionOf(one)!.previousVersion;
+            return madeOn === undefined || has(madeOn);
+        });
+        const added: MosaicFile[] = [];
+        for (let at = ready(); at >= 0; at = ready()) {
+            const [next] = waiting.splice(at, 1);
+            this.insertEdit(url, file, next!);
+            added.push(next!);
+        }
+
+        if (added.length > 0) this.remerge(url);
+        return added;
+    }
+
+    /** An edit's section, into an archive: its rows copied into the archive's tables. */
+    private insertEdit(url: string, file: MosaicFile, edit: MosaicFile): void {
+        const incoming = edit.index.sections[0]!;
 
         // Its rows, into the archive's tables.
         const section: SectionElement = { header: { ...incoming.header }, nodes: [] };
@@ -498,17 +524,13 @@ export class ArchiveSource implements MosaicSource {
             section.nodes.push({ id: node.id, components });
         }
 
-        // Its place: after every section that comes before it.
-        let at = file.index.sections.length;
-        while (at > 0) {
-            const before = order(file.index.sections[at - 1]!.header);
-            if (!before || compare(before, placed) < 0) break;
-            at--;
-        }
-        file.index.sections.splice(at, 0, section);
+        file.index.sections = orderSections([...file.index.sections, section]);
+    }
 
-        this.remerge(url);
-        return true;
+    /** The newest version of an archive: what the next edit to it is made on. */
+    headOf(url: string): { tessera: string; version: string } | undefined {
+        const head = headOf(this.archiveAt(url)?.alone.index.sections ?? [])?.header;
+        return head && { tessera: head.id, version: head.version };
     }
 
     /**

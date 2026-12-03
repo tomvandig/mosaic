@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { packMosaicSource } from "../MosaicPack.ts";
+import { nameUuid } from "../Versions.ts";
 import { MOSAIC_ARCHIVE_EXTENSION } from "../MosaicPackFs.ts";
 import { parseGltf } from "./GltfDocument.ts";
 import { gltfToMosaic, type ConvertOptions, type ConvertResult } from "./GltfToMosaic.ts";
@@ -70,7 +71,13 @@ export function convertGltfFile(inputPath: string, options: ConvertFileOptions =
 
     return gltfToMosaic(document, {
         resolveBuffer,
-        provenance: { id: path.basename(source), message: `Imported from ${path.basename(source)}`, ...options.provenance },
+        provenance: {
+            // Stable ids make the tessera stable too: converting the same file again is a
+            // new version of the same tessera, not a tessera of its own.
+            ...(options.stableIds ? { id: nameUuid(`tessera/${path.basename(source)}`) } : {}),
+            message: `Imported from ${path.basename(source)}`,
+            ...options.provenance,
+        },
         ...(options.newId ? { newId: options.newId }
             : options.stableIds ? { newId: stableIds(path.basename(source)) }
             : {}),

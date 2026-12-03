@@ -26,7 +26,7 @@ export enum Type {
 }
 
 export interface MosaicIndexFileHeader {
-    MosaicVersion: string;
+    mosaicVersion: string;
 }
 
 export interface ImportElement {
@@ -40,12 +40,13 @@ export interface SectionElement {
 }
 
 export interface SectionHeader {
-    application: string;
-    author:      string;
-    dataVersion: string;
-    id:          string;
-    message:     string;
-    timestamp:   string;
+    application:      string;
+    author:           string;
+    id:               string;
+    message:          string;
+    previousVersion?: string;
+    timestamp:        string;
+    version:          string;
 }
 
 export interface NodeElement {
@@ -243,7 +244,7 @@ const typeMap: any = {
         { json: "type", js: "type", typ: r("Type") },
     ], false),
     "MosaicIndexFileHeader": o([
-        { json: "MosaicVersion", js: "MosaicVersion", typ: "" },
+        { json: "mosaicVersion", js: "mosaicVersion", typ: "" },
     ], false),
     "ImportElement": o([
         { json: "integrity", js: "integrity", typ: u(undefined, "") },
@@ -256,10 +257,11 @@ const typeMap: any = {
     "SectionHeader": o([
         { json: "application", js: "application", typ: "" },
         { json: "author", js: "author", typ: "" },
-        { json: "dataVersion", js: "dataVersion", typ: "" },
         { json: "id", js: "id", typ: "" },
         { json: "message", js: "message", typ: "" },
+        { json: "previousVersion", js: "previousVersion", typ: u(undefined, "") },
         { json: "timestamp", js: "timestamp", typ: "" },
+        { json: "version", js: "version", typ: "" },
     ], false),
     "NodeElement": o([
         { json: "components", js: "components", typ: u(undefined, a(r("ComponentElement"))) },

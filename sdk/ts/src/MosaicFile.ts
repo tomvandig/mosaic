@@ -1,5 +1,6 @@
 import JSZip from "jszip";
-import { Convert, Type, type MosaicIndexFile, type SectionElement, type ImportElement } from "./MosaicIndexFile.ts";
+import { Type, type MosaicIndexFile, type SectionElement, type ImportElement } from "./MosaicIndexFile.ts";
+import { readIndex } from "./Versions.ts";
 
 interface TypeIdentity<T> {
     typeID: string;
@@ -30,7 +31,7 @@ export async function LoadMosaicFile(bytes: Uint8Array)
     const decoder = new TextDecoder("utf-8");
     const str = decoder.decode(arr);
 
-    mosaicFile.index = Convert.toMosaicIndexFile(str);
+    mosaicFile.index = readIndex(str);
 
     for (let [filename, bytes] of files)
     {
@@ -81,7 +82,7 @@ export class MosaicFile
         this.serializedComponents = new Map();
         this.index = {
             header: {
-                MosaicVersion: "post-alpha"
+                mosaicVersion: "post-alpha"
             },
             sections: [],
             imports: [],
