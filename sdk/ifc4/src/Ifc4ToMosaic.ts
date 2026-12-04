@@ -134,6 +134,95 @@ function round(value: number): number {
     return Object.is(rounded, -0) ? 0 : rounded;
 }
 
+/** a x b, both 4x4 and column-major, as glTF and the geometry engines lay them out. */
+function multiply(a: number[], b: number[]): number[] {
+    const out = new Array<number>(16).fill(0);
+    for (let column = 0; column < 4; column++) {
+        for (let row = 0; row < 4; row++) {
+            for (let k = 0; k < 4; k++) out[column * 4 + row]! += a[k * 4 + row]! * b[column * 4 + k]!;
+        }
+    }
+    return out;
+}
+
+/** The inverse of an affine 4x4, column-major. Undefined when it has none. */
+function invertAffine(m: number[]): number[] | undefined {
+    const [a, b, c, d, e, f, g, h, i] = [m[0]!, m[4]!, m[8]!, m[1]!, m[5]!, m[9]!, m[2]!, m[6]!, m[10]!];
+    const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    if (Math.abs(det) < 1e-12) return undefined;
+
+    // The 3x3 part inverted, by rows: r = inverse rows.
+    const r = [
+        [(e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det],
+        [(f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det],
+        [(d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det],
+    ];
+    const t = [m[12]!, m[13]!, m[14]!];
+    const moved = r.map(rowOf => -(rowOf[0]! * t[0]! + rowOf[1]! * t[1]! + rowOf[2]! * t[2]!));
+
+    return [
+        r[0]![0]!, r[1]![0]!, r[2]![0]!, 0,
+        r[0]![1]!, r[1]![1]!, r[2]![1]!, 0,
+        r[0]![2]!, r[1]![2]!, r[2]![2]!, 0,
+        moved[0]!, moved[1]!, moved[2]!, 1,
+    ];
+}
+
+/**
+ * Rewrites each transform written as a world placement so it is relative to the nearest
+ * node above it that has one, walking the finished tree from its roots.
+ *
+ * A node reached by two paths with different placements above it cannot be right for both;
+ * the first path wins and the other is said.
+ */
+function makePlacementsRelative(
+    builder: MosaicBuilder,
+    placedAt: Map<string, { matrix: number[]; row: number }>,
+    warn: (kind: string, message: string) => void,
+): void {
+    if (placedAt.size === 0) return;
+
+    const children = new Map<string, string[]>();
+    const hasParent = new Set<string>();
+    for (const node of builder.nodes()) {
+        for (const ref of node.components ?? []) {
+            if (ref.type !== CORE_TYPE.child) continue;
+            const list = children.get(node.id);
+            if (list) list.push(ref.id);
+            else children.set(node.id, [ref.id]);
+            hasParent.add(ref.id);
+        }
+    }
+
+    const rows = builder.components.get(CORE_TYPE.transform)!;
+    const seenUnder = new Map<string, number[] | null>();
+
+    const visit = (id: string, above: number[] | null) => {
+        if (seenUnder.has(id)) {
+            if (placedAt.has(id) && seenUnder.get(id) !== above) {
+                warn("placement-paths", `${id} hangs under two differently placed nodes; its transform is relative to the first`);
+            }
+            return;
+        }
+        seenUnder.set(id, above);
+
+        const placed = placedAt.get(id);
+        let next = above;
+        if (placed) {
+            if (above) {
+                const inverse = invertAffine(above);
+                if (inverse) rows[placed.row] = { matrix: multiply(inverse, placed.matrix).map(round) };
+                else warn("placement-singular", `the node above ${id} has a transform with no inverse; its own was left as the world placement`);
+            }
+            next = placed.matrix;
+        }
+
+        for (const child of children.get(id) ?? []) visit(child, next);
+    };
+
+    for (const node of builder.nodes()) if (!hasParent.has(node.id)) visit(node.id, null);
+}
+
 export function ifc4ToMosaic(api: Ifc4Api, modelID: number, options: Ifc4ConvertOptions = {}): Ifc4ConvertResult {
     const builder = new MosaicBuilder();
     const mint = idMinter(options.seed ?? "");
@@ -248,6 +337,8 @@ export function ifc4ToMosaic(api: Ifc4Api, modelID: number, options: Ifc4Convert
     // --- geometry ----------------------------------------------------------
     const parked: string[] = [];
     const packer = new GeometryPacker(builder, mint, id => parked.push(id));
+    /** Every transform written, as the engine gave it: where the node is in the world. */
+    const placedAt = new Map<string, { matrix: number[]; row: number }>();
 
     if (!options.withoutGeometry) {
         api.StreamAllMeshes(modelID, mesh => {
@@ -290,7 +381,9 @@ export function ifc4ToMosaic(api: Ifc4Api, modelID: number, options: Ifc4Convert
 
             const draw = (nodeId: string, matrix: number[], primitives: number[]) => {
                 const node = builder.node(nodeId);
-                node.hold(CORE_TYPE.transform, "transform", builder.addRow(CORE_TYPE.transform, { matrix }));
+                const row = builder.addRow(CORE_TYPE.transform, { matrix });
+                node.hold(CORE_TYPE.transform, "transform", row);
+                placedAt.set(nodeId, { matrix, row });
                 primitives.forEach((row, index) => {
                     node.hold(GLTF_TYPE.meshPrimitive, primitives.length === 1 ? "mesh" : `mesh.${index}`, row);
                 });
@@ -731,6 +824,18 @@ export function ifc4ToMosaic(api: Ifc4Api, modelID: number, options: Ifc4Convert
     // no storey at all.
     group("group/definitions", "Outside the spatial tree", nodeOfEntity.values());
     group("group/geometry", "Geometry and materials", parked);
+
+    // --- placements, relative to the parent ----------------------------------
+    // The geometry engine says where each element is in the world, but a core::transform
+    // is relative to the node above it, as a glTF node's is: a composition multiplies them
+    // down the tree. Usually nothing above an element has a transform -- a wall hangs
+    // under a storey, which is drawn by nothing -- and the world placement is the local one.
+    // But an element can be made of elements that are drawn too: a wearing course with its
+    // road markings nested in it, an island and its revetments. Left absolute, the markings
+    // would be placed twice over, the second time turned by the course's quarter turn from
+    // Z-up to Y-up, and stand on end hundreds of metres into the air. So now that the tree
+    // is known, each transform is made relative to the nearest drawn node above it.
+    makePlacementsRelative(builder, placedAt, warn);
 
     // --- assemble ----------------------------------------------------------
     for (const [kind, count] of seen) {

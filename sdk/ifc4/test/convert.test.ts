@@ -19,7 +19,8 @@ const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixture
  * The fixture is a cottage: a site holding a building holding one storey, three walls and
  * a room on that storey, a doorway cut out of the first wall, a wall type, a material and
  * a group. Every wall is 4 x 0.2 x 3 metres. Two of them share one solid, so anything the
- * conversion stores per geometry has to be stored once for those two.
+ * conversion stores per geometry has to be stored once for those two. Wall B carries a
+ * coping, 4 x 0.3 x 0.1 metres on top of it: a drawn part of a drawn element.
  */
 const converted = await convertIfcFile(FIXTURE);
 const nodes = converted.document.index.sections[0]!.nodes;
@@ -201,8 +202,38 @@ test("geometry is stored once for the solid two walls share", () => {
     assert.deepEqual(meshOf("Wall B"), meshOf("Wall C"), "same solid, same colour, same primitive");
     assert.notDeepEqual(meshOf("Wall A"), meshOf("Wall B"), "wall A has a doorway cut out of it");
 
-    assert.equal(rows(GLTF_TYPE.meshPrimitive).length, 2);
+    // Wall A, walls B and C together, and the coping.
+    assert.equal(rows(GLTF_TYPE.meshPrimitive).length, 3);
     assert.equal(rows(GLTF_TYPE.buffer).length, 1, "one buffer holds every triangle");
+});
+
+test("a drawn part of a drawn element is placed relative to it, not twice", () => {
+    // The geometry engine gives every element its place in the world; a core::transform
+    // is relative to the node above. The coping hangs under wall B, which has a transform
+    // of its own, so its world placement has to be wall B's times its own -- not its world
+    // placement multiplied by wall B's again, which would put it 6 m further out.
+    const coping = named("Coping");
+    const wall = named("Wall B");
+    assert.ok(refs(wall, CORE_TYPE.child).some(ref => ref.id === coping.id), "the coping hangs under wall B");
+
+    const matrixOf = (node: NodeElement) => rows(CORE_TYPE.transform)[refs(node, CORE_TYPE.transform)[0]!.index!]!.matrix as number[];
+    const multiply = (a: number[], b: number[]) => Array.from({ length: 16 }, (_, at) => {
+        const column = Math.floor(at / 4), row = at % 4;
+        return [0, 1, 2, 3].reduce((sum, k) => sum + a[k * 4 + row]! * b[column * 4 + k]!, 0);
+    });
+    const world = multiply(matrixOf(wall), matrixOf(coping));
+
+    // Where the coping's own box lands in the world.
+    const primitive = rows(GLTF_TYPE.meshPrimitive)[refs(coping, GLTF_TYPE.meshPrimitive)[0]!.index!]!;
+    const position = rows(GLTF_TYPE.accessor)[refs(byId.get(primitive.attributes.POSITION)!, GLTF_TYPE.accessor)[0]!.index!]!;
+    const corners = [0, 1].flatMap(i => [0, 1].flatMap(j => [0, 1].map(k => [
+        [position.min, position.max][i]![0], [position.min, position.max][j]![1], [position.min, position.max][k]![2],
+    ])));
+    const placed = corners.map(([x, y, z]) => [0, 1, 2].map(r => world[r]! * x! + world[4 + r]! * y! + world[8 + r]! * z! + world[12 + r]!));
+    const range = (axis: number) => [Math.min(...placed.map(p => p[axis]!)), Math.max(...placed.map(p => p[axis]!))].map(v => +v.toFixed(3));
+
+    assert.deepEqual(range(1), [3, 3.1], "on top of the 3 m wall, 0.1 m thick");
+    assert.deepEqual(range(2), [-6.15, -5.85], "over wall B, 6 m along IFC's Y");
 });
 
 test("the mesh is triangles, in metres, the way up glTF wants", () => {
@@ -246,15 +277,15 @@ test("the archive composes into a glTF a viewer can open", () => {
     const composed = mosaicToGltf(buildMosaicFile(converted.document));
 
     assert.deepEqual(composed.warnings, []);
-    assert.equal(composed.document.meshes?.length, 2);
+    assert.equal(composed.document.meshes?.length, 3);
     assert.equal(composed.document.materials?.length, 2, "wall A is coloured, the others are not");
 
     const glb = writeGlb(composed.document, composed.binary);
     assert.equal(new DataView(glb.buffer, glb.byteOffset).getUint32(0, true), 0x46546c67, "glTF magic");
 
-    // The walls are the only things drawn, and each is drawn once.
+    // The walls and the coping are the only things drawn, and each is drawn once.
     const drawn = (composed.document.nodes ?? []).filter(node => node.mesh !== undefined);
-    assert.equal(drawn.length, 3);
+    assert.equal(drawn.length, 4);
 });
 
 test("the structure alone can be converted, without the geometry", async () => {

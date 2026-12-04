@@ -1,0 +1,19 @@
+{
+  "name": "Old Faithful Interchange",
+  "description": "An IFC 4.3 road interchange in Yellowstone National Park: a two-span concrete overpass on the Grand Loop Road, its trumpet ramps, culverts, signs and gates, converted to Mosaic with its entities, property sets and quantities.",
+  "start": {
+    "camera": {
+      "position": [
+        46.5,
+        79.8,
+        56.1
+      ],
+      "target": [
+        0.2,
+        3.3,
+        -4.0
+      ]
+    },
+    "select": "1b268c14-6538-5026-a9c8-cb48a2648651"
+  }
+}

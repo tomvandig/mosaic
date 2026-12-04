@@ -71,4 +71,15 @@ portal's headwall selected. Click any other part to see what it carries.
 
 <MosaicViewer example="chesapeake" height="480" inspect caption="The Chesapeake Bay Bridge-Tunnel: an IFC 4.3 bridge, road and tunnel model on an SVG map of the bay. Click a part to inspect it." />
 
+## Roads, ramps and what stands beside them
+
+The Old Faithful Interchange in Yellowstone National Park is a smaller IFC 4.3 model of another
+kind. It is a two-span concrete overpass over the Grand Loop Road, with trumpet ramps, approach
+slabs, culverts, guardrails, signs and winter closure gates on an 800 m site of terrain and trees.
+It converts the same way: 884 IFC entities, each a node, with 566 property sets and 205 quantity
+sets carried as components. The view opens on the overpass with its deck selected. Click a girder,
+a sign or a culvert to see what it carries.
+
+<MosaicViewer example="old-faithful" height="480" inspect caption="The Old Faithful Interchange: an IFC 4.3 overpass, ramps and roadside assets in Yellowstone. Click a part to inspect it." />
+
 </div>

@@ -108,6 +108,17 @@ DATA;
 #140=IFCGROUP('0Group00000000000ZZ001',#5,'External walls','Walls on the envelope',$);
 #141=IFCRELASSIGNSTOGROUP('0Assign000000000ZZ01',#5,$,$,(#71,#75),$,#140);
 
+/* --- a coping on wall B: a drawn part of a drawn element ------------------ */
+#160=IFCCARTESIANPOINT((0.,0.,3.));
+#161=IFCAXIS2PLACEMENT3D(#160,#11,#10);
+#162=IFCLOCALPLACEMENT(#74,#161);
+#163=IFCRECTANGLEPROFILEDEF(.AREA.,'Coping',#51,4.,0.3);
+#164=IFCEXTRUDEDAREASOLID(#163,#13,#11,0.1);
+#165=IFCSHAPEREPRESENTATION(#30,'Body','SweptSolid',(#164));
+#166=IFCPRODUCTDEFINITIONSHAPE($,$,(#165));
+#167=IFCBUILDINGELEMENTPART('0Coping00000000000ZZ01',#5,'Coping','Cap on the north wall',$,#162,#166,'C-01',$);
+#168=IFCRELAGGREGATES('0AggCope00000000ZZ001',#5,$,$,#75,(#167));
+
 /* --- the decomposition and containment tree ------------------------------ */
 #150=IFCRELAGGREGATES('0AggSite00000000ZZ001',#5,$,$,#31,(#41));
 #151=IFCRELAGGREGATES('0AggBldg00000000ZZ001',#5,$,$,#41,(#43));
