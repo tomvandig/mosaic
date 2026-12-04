@@ -2117,10 +2117,12 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     // which reads on any surface -- a tint multiplies the material's colour, so on black
     // paint it does nothing. The box is drawn through whatever is in front of it.
     const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#16867c";
-    const outline = new THREE.Box3Helper(new THREE.Box3(), new THREE.Color(accent));
-    outline.material.depthTest = false;
-    outline.material.transparent = true;
-    outline.material.opacity = 0.9;
+    // A unit cube's edges, put where the selection is by a matrix: the box turns with the
+    // part, rather than standing square to the world around a part that does not.
+    const outline = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
+      new THREE.LineBasicMaterial({ color: new THREE.Color(accent), depthTest: false, transparent: true, opacity: 0.9 }));
+    outline.matrixAutoUpdate = false;
     outline.renderOrder = 999;
     outline.visible = false;
     scene.add(outline);
@@ -2134,8 +2136,8 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
       reattach: () => attach(editing.selected),
       /** The instances tinted for the selection, to put back when it changes. */
       tinted: [],
-      /** The selection's bounds in world space, as of the last time it was placed. */
-      bounds: new THREE.Box3(),
+      /** The selection's box, as of the last time it was placed: see orientedBoundsOf. */
+      box: null,
     };
 
     let down = null;
@@ -2256,6 +2258,190 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     return box;
   }
 
+  /**
+   * The vertices everything drawn under these nodes is made of, each with the matrix that
+   * puts it in the world: `visit(positions, start, count, world)` once per drawn piece.
+   */
+  function eachDrawnPiece(nodes, visit) {
+    const range = {};
+    for (const node of nodes) {
+      for (const instance of placed3d.drawnBy.get(node) ?? []) {
+        if (!instance.batch.getVisibleAt(instance.id)) continue;
+        const geometry = instance.batch.getGeometryIdAt(instance.id);
+        if (geometry < 0) continue;
+        instance.batch.getGeometryRangeAt(geometry, range);
+        visit(instance.batch.geometry.attributes.position, range.vertexStart, range.vertexCount, instance.world,
+              instance.batch, geometry);
+      }
+      const drawing = placed3d.drawings.get(node);
+      if (!drawing) continue;
+      drawing.updateWorldMatrix(true, true);
+      drawing.traverse(part => {
+        const position = part.isMesh ? part.geometry?.attributes?.position : undefined;
+        if (position) visit(position, 0, position.count, part.matrixWorld, part.geometry, 0);
+      });
+    }
+  }
+
+  /** Directions spread evenly over the sphere, for finding a shape's outermost points. */
+  const PROBES = (() => {
+    const out = [];
+    const count = 48;
+    for (let i = 0; i < count; i++) {
+      const y = 1 - (2 * i + 1) / count;
+      const r = Math.sqrt(1 - y * y);
+      const phi = i * Math.PI * (3 - Math.sqrt(5));
+      out.push([Math.cos(phi) * r, y, Math.sin(phi) * r]);
+    }
+    return out;
+  })();
+
+  /**
+   * A geometry's outermost vertices, in its own coordinates: the furthest one along each
+   * probe direction. A few dozen points that outline the shape about as well as all of
+   * its vertices, which is all choosing a box's orientation needs. Kept per geometry, since
+   * every placement of it has the same ones.
+   */
+  const outermost = new WeakMap();
+  function outermostOf(owner, id, position, start, count) {
+    let byId = outermost.get(owner);
+    if (!byId) outermost.set(owner, byId = new Map());
+    const known = byId.get(id);
+    if (known) return known;
+
+    const best = PROBES.map(() => -Infinity);
+    const at = PROBES.map(() => -1);
+    for (let v = start; v < start + count; v++) {
+      const x = position.getX(v), y = position.getY(v), z = position.getZ(v);
+      for (let k = 0; k < PROBES.length; k++) {
+        const [px, py, pz] = PROBES[k];
+        const d = x * px + y * py + z * pz;
+        if (d > best[k]) { best[k] = d; at[k] = v; }
+      }
+    }
+    const points = [...new Set(at.filter(v => v >= 0))]
+      .map(v => new THREE.Vector3(position.getX(v), position.getY(v), position.getZ(v)));
+    byId.set(id, points);
+    return points;
+  }
+
+  /** The convex hull of points in a plane, as [x, z] pairs, counter-clockwise. */
+  function hull2d(points) {
+    const sorted = points.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    if (sorted.length < 3) return sorted;
+    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lower = [], upper = [];
+    for (const p of sorted) {
+      while (lower.length >= 2 && cross(lower.at(-2), lower.at(-1), p) <= 0) lower.pop();
+      lower.push(p);
+    }
+    for (const p of sorted.reverse()) {
+      while (upper.length >= 2 && cross(upper.at(-2), upper.at(-1), p) <= 0) upper.pop();
+      upper.push(p);
+    }
+    return lower.slice(0, -1).concat(upper.slice(0, -1));
+  }
+
+  /**
+   * The box around everything drawn under these nodes, standing upright and turned about
+   * the vertical to fit: a road that runs diagonally gets a box along the road, not a square
+   * one around the whole diagonal. Upright, because a model is -- a box free to tilt fits
+   * a little tighter and reads a lot worse, leaning with every near-symmetric part.
+   *
+   * The turn is the one giving the smallest footprint, found on the outline of the parts'
+   * outermost points; a box square to the world is kept when it is all but as small. The
+   * extents are then measured on every vertex, so nothing sticks out of the box.
+   *
+   * Returns `{ matrix, centre }` -- the matrix places a unit cube on the box -- or null when
+   * nothing is drawn.
+   */
+  function orientedBoundsOf(nodes) {
+    const plan = [];
+    let any = false;
+    const world = new THREE.Vector3();
+    eachDrawnPiece(nodes, (position, start, count, matrix, owner, id) => {
+      if (count === 0) return;
+      any = true;
+      for (const point of outermostOf(owner, id, position, start, count)) {
+        world.copy(point).applyMatrix4(matrix);
+        plan.push([world.x, world.z]);
+      }
+    });
+    if (!any) return null;
+
+    // The turn: try each side of the outline as the box's first axis.
+    const outline = hull2d(plan);
+    const footprint = (ux, uz) => {
+      let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+      for (const [x, z] of outline) {
+        const a = x * ux + z * uz, b = -x * uz + z * ux;
+        if (a < a0) a0 = a; if (a > a1) a1 = a;
+        if (b < b0) b0 = b; if (b > b1) b1 = b;
+      }
+      return (a1 - a0) * (b1 - b0);
+    };
+    let ux = 1, uz = 0, smallest = footprint(1, 0);
+    const square = smallest;
+    for (let i = 0; i < outline.length; i++) {
+      const p = outline[i], q = outline[(i + 1) % outline.length];
+      const length = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      if (length < 1e-9) continue;
+      const cx = (q[0] - p[0]) / length, cz = (q[1] - p[1]) / length;
+      const area = footprint(cx, cz);
+      if (area < smallest) { smallest = area; ux = cx; uz = cz; }
+    }
+    // Square to the world when that is within a percent: tidier, and what a building is.
+    if (square <= smallest * 1.01) { ux = 1; uz = 0; }
+
+    // The extents, exactly: each axis taken into the piece's own coordinates, so every
+    // vertex is measured once per axis without being moved into the world first.
+    const axes = [new THREE.Vector3(ux, 0, uz), new THREE.Vector3(0, 1, 0), new THREE.Vector3(-uz, 0, ux)];
+    const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+    const local = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+    const offset = [0, 0, 0];
+    const linear = new THREE.Matrix3();
+    eachDrawnPiece(nodes, (position, start, count, matrix) => {
+      linear.setFromMatrix4(matrix).transpose();
+      const e = matrix.elements;
+      for (let k = 0; k < 3; k++) {
+        local[k].copy(axes[k]).applyMatrix3(linear);
+        offset[k] = axes[k].x * e[12] + axes[k].y * e[13] + axes[k].z * e[14];
+      }
+      for (let v = start; v < start + count; v++) {
+        const x = position.getX(v), y = position.getY(v), z = position.getZ(v);
+        for (let k = 0; k < 3; k++) {
+          const d = x * local[k].x + y * local[k].y + z * local[k].z + offset[k];
+          if (d < low[k]) low[k] = d;
+          if (d > high[k]) high[k] = d;
+        }
+      }
+    });
+    if (!(low[0] <= high[0])) return null;
+
+    // A flat part -- a drawing, a slab of no thickness -- still gets a box that can be seen.
+    const largest = Math.max(high[0] - low[0], high[1] - low[1], high[2] - low[2]);
+    const size = [0, 1, 2].map(k => Math.max(high[k] - low[k], largest * 1e-3, 1e-6));
+    const mid = [0, 1, 2].map(k => (low[k] + high[k]) / 2);
+    const centre = new THREE.Vector3()
+      .addScaledVector(axes[0], mid[0]).addScaledVector(axes[1], mid[1]).addScaledVector(axes[2], mid[2]);
+    const matrix = new THREE.Matrix4().makeBasis(
+      axes[0].clone().multiplyScalar(size[0]),
+      axes[1].clone().multiplyScalar(size[1]),
+      axes[2].clone().multiplyScalar(size[2]),
+    ).setPosition(centre);
+    return { matrix, centre };
+  }
+
+  /** Puts the outline on the selection's box, moved by `delta` if a drag is under way. */
+  function placeOutline(delta) {
+    const box = editing.box;
+    editing.outline.visible = !!box;
+    if (!box) return;
+    if (delta) editing.outline.matrix.multiplyMatrices(delta, box.matrix);
+    else editing.outline.matrix.copy(box.matrix);
+    editing.outline.matrixWorldNeedsUpdate = true;
+  }
+
   function untint() {
     for (const { batch, id } of editing.tinted) batch.setColorAt(id, UNTINTED);
     editing.tinted = [];
@@ -2295,14 +2481,9 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
     }
 
     world.decompose(editing.proxy.position, editing.proxy.quaternion, editing.proxy.scale);
-    editing.bounds = boundsOf(nodes);
-    if (!editing.bounds.isEmpty()) {
-      editing.bounds.getCenter(editing.proxy.position);
-      editing.outline.box.copy(editing.bounds);
-      editing.outline.visible = true;
-    } else {
-      editing.outline.visible = false;
-    }
+    editing.box = orientedBoundsOf(nodes);
+    if (editing.box) editing.proxy.position.copy(editing.box.centre);
+    placeOutline();
 
     editing.proxy.updateMatrixWorld(true);
     editing.handle?.attach(editing.proxy);
@@ -2336,7 +2517,7 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
       }
     }
     placed3d.moveEdges(drag.edges, drag.delta, drag.edgesFrom);
-    if (editing.outline.visible) editing.outline.box.copy(editing.bounds).applyMatrix4(drag.delta);
+    placeOutline(drag.delta);
     invalidate();
   }
 
@@ -2358,8 +2539,8 @@ function build(THREE, orbit, gltf, environment, utils, svg) {
       }
     }
     for (const batch of touched) { batch.computeBoundingBox(); batch.computeBoundingSphere(); }
-    editing.bounds = boundsOf(drag.nodes);
-    if (!editing.bounds.isEmpty()) editing.outline.box.copy(editing.bounds);
+    editing.box = orientedBoundsOf(drag.nodes);
+    placeOutline();
 
     // The node's transform is relative to its parent, so that is what is handed back.
     const world = placed3d.world.get(drag.index);
