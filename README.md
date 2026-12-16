@@ -8,15 +8,15 @@ Mosaic is a file format for **incremental collaboration on geometric, structured
 
 Collaboration is **distributed**: out-of-sync authors, tools and systems work on their own copies, even offline, and stable ids and versioned layers let their work combine, via the API or as files. Adoption is **incremental**: any format can be brought in, so a Dropbox folder of snapshots can collaborate with API users POSTing diffs.
 
-Mosaic takes lessons from and addresses shortcomings of modern data patterns from ***usd*, *ecs*, *json* and *gltf***, and combines them into a single flexible data system.
+Mosaic takes lessons from and addresses shortcomings of modern data patterns from **USD, ECS, JSON and glTF**, and combines them into a single flexible data system.
 
 Mosaic:
 * is **unopinionated** on your data
-* can **serialize & validate** any data type with JSON schema component schemas
+* can **serialize & validate** any data type with JSON Schema component schemas
 * lets many authors, tools and out-of-sync systems **collaborate on the same data** using a powerful composition system, through file exchange or through an API
 * identifies data by stable UUIDs and **records every change** as a versioned layer, so work done apart can be combined
-* takes an ECS approach to **decoupling data from usecases**
-* elevates parent-child relationships to allow for native **geometric assemby reuse** and **semantic typing**
+* takes an ECS approach to **decoupling data from use cases**
+* elevates parent-child relationships to allow for native **geometric assembly reuse** and **semantic typing**
 
 Please see below for documentation.
 
